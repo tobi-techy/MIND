@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS traces (
   ended_at timestamptz NOT NULL,
   payload jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT traces_id_matches_payload CHECK ((payload->>'trace_id') = id::text),
+  CONSTRAINT traces_id_matches_payload CHECK ((payload->>'trace_id')::uuid = id),
   CONSTRAINT traces_namespace_matches_payload CHECK ((payload->>'namespace') = namespace)
 );
 

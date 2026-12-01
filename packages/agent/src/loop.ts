@@ -32,9 +32,12 @@ function step(type: TraceStep["type"], content: unknown): TraceStep {
   return { type, content, at: nowIso() };
 }
 
-/** Derive a few crude regime tags from a CoinGecko market row (Phase 0 heuristic). */
+/**
+ * Derive a few crude regime tags from a CoinGecko market row (Phase 0 heuristic).
+ * Do not invent ecosystem membership — Phase 1+ should use CoinGecko categories/platforms.
+ */
 export function deriveRegimeTags(market: CoinMarket): string[] {
-  const tags: string[] = ["solana_ecosystem"];
+  const tags: string[] = [];
   const vol = market.total_volume;
   const mcap = market.market_cap;
   const change = market.price_change_percentage_24h;

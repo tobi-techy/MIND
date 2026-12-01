@@ -13,7 +13,7 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "pnpm --filter @mind/core test && pnpm --filter @mind/coingecko test && pnpm --filter @mind/paper-trade test && pnpm --filter @mind/db test",
-    "db:up": "docker compose up -d postgres",
+    "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @mind/db migrate",
     "agent:run": "pnpm --filter @mind/agent exec tsx src/cli.ts",

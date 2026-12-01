@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mind.dev/schemas/trace.schema.json",
   "title": "MindTrace",
-  "description": "Immutable structured record of one Mind agent run. Append-only audit material for later Fact/Case extraction.",
+  "description": "Immutable structured record of one Mind agent run. Append-only audit material for later Fact/Case extraction. Keep in sync with packages/core/src/trace/schema.ts (Zod is the runtime source of truth).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,6 +25,7 @@
     "namespace": {
       "type": "string",
       "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_-]*:[a-zA-Z0-9_.:-]+$",
       "description": "Isolation boundary, e.g. strategy:…, agent:…, user:…"
     },
     "agent_id": {
@@ -74,7 +75,7 @@
             "type": "string",
             "enum": ["thought", "tool_call", "observation", "action", "retrieval"]
           },
-          "content": {},
+          "content": true,
           "at": {
             "type": "string",
             "format": "date-time"

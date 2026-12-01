@@ -7,16 +7,34 @@ import { runResearchPaperCycle } from "./loop.js";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 loadEnv({ path: path.join(repoRoot, ".env") });
 
+function parsePositiveFinite(raw: string | undefined, flag: string): number {
+  if (raw === undefined || raw === "") {
+    throw new Error(`${flag} requires a finite number > 0`);
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`${flag} requires a finite number > 0 (got ${JSON.stringify(raw)})`);
+  }
+  return n;
+}
+
 function parseArgs(argv: string[]): { tokenId?: string; sizeUsd?: number; help?: boolean } {
   const out: { tokenId?: string; sizeUsd?: number; help?: boolean } = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (arg === "--" || arg === undefined) {
+      continue;
+    }
     if (arg === "--help" || arg === "-h") {
       out.help = true;
     } else if (arg === "--token" || arg === "-t") {
-      out.tokenId = argv[++i];
+      const value = argv[++i];
+      if (!value || value.startsWith("-")) {
+        throw new Error(`${arg} requires a CoinGecko token id`);
+      }
+      out.tokenId = value;
     } else if (arg === "--size") {
-      out.sizeUsd = Number(argv[++i]);
+      out.sizeUsd = parsePositiveFinite(argv[++i], "--size");
     }
   }
   return out;

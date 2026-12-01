@@ -3,5 +3,6 @@ export {
   writeTrace,
   readTraceById,
   listTracesByNamespace,
+  TracePayloadError,
   type TraceRow,
 } from "./traces.js";

@@ -41,20 +41,25 @@ pnpm db:up
 # Apply migrations
 pnpm db:migrate
 
-# Build all packages
+# Build / typecheck (project references; safe on a clean checkout)
 pnpm build
+pnpm typecheck
+
+# Unit tests (append-only DB test runs when DATABASE_URL is set)
+pnpm test
 
 # Run one research / paper-trade cycle (writes a Trace)
 pnpm agent:run
-# Optional: pnpm agent:run -- --token bonk
+# Optional: pnpm agent:run -- --token bonk --size 25
 ```
 
 ### Useful scripts
 
 | Script | Purpose |
 |--------|---------|
-| `pnpm build` | Build all packages |
-| `pnpm typecheck` | TypeScript check |
+| `pnpm build` | Build all packages (`tsc -b`) |
+| `pnpm typecheck` | TypeScript project-references check (no prior build required) |
+| `pnpm test` | Cheap unit tests (node:test) |
 | `pnpm lint` / `pnpm format` | Biome lint / format |
 | `pnpm db:up` / `pnpm db:down` | Start / stop local Postgres |
 | `pnpm db:migrate` | Run SQL migrations |
@@ -62,7 +67,9 @@ pnpm agent:run
 
 ## Phase 0 contracts
 
-- **Traces** are immutable JSON documents (see `packages/core`). Append-only table `traces` with `namespace`.
+- **Traces** are immutable JSON documents. Zod in `@mind/core` is the **runtime source of truth**; `trace.schema.json` must stay in sync for later Python consumers.
+- Append-only table `traces` with validated `namespace` (`kind:name`). UPDATE/DELETE/TRUNCATE are rejected.
+- Reads use `safeParseTrace` per row: invalid legacy payloads are skipped in list queries (surfaced via warn / `onInvalid`) rather than failing the whole list. Phase 1+ should add payload versioning before mixed-schema history matters.
 - **Paper trading only** on the critical path: intended Solana action + simulated fill from CoinGecko price. No wallet or private keys required.
 - **Retrieval** is a stub that returns empty memory so the agent loop path is wired for Phase 1+.
 

@@ -57,8 +57,8 @@ export async function executePaperTrade(
   intent: PaperTradeIntent,
   options: ExecutePaperTradeOptions = {},
 ): Promise<PaperTradeFill> {
-  if (intent.sizeUsd <= 0) {
-    throw new Error("Paper trade sizeUsd must be > 0");
+  if (!Number.isFinite(intent.sizeUsd) || intent.sizeUsd <= 0) {
+    throw new Error("Paper trade sizeUsd must be a finite number > 0");
   }
 
   const now = options.now ?? (() => new Date());
@@ -69,16 +69,19 @@ export async function executePaperTrade(
   if (fillPrice === undefined) {
     market = await client.getCoinMarket(intent.tokenId);
     const price = market?.current_price;
-    if (price == null || price <= 0) {
+    if (price == null || !Number.isFinite(price) || price <= 0) {
       throw new Error(
         `No CoinGecko USD price for token "${intent.tokenId}"; pass fillPriceUsd to simulate.`,
       );
     }
     fillPrice = price;
     priceSource = "coingecko";
+  } else if (!Number.isFinite(fillPrice) || fillPrice <= 0) {
+    throw new Error("Paper trade fillPriceUsd must be a finite number > 0");
   }
 
-  const simulatedTokenAmount = intent.sizeUsd / fillPrice;
+  const resolvedFillPrice = fillPrice;
+  const simulatedTokenAmount = intent.sizeUsd / resolvedFillPrice;
   const symbol = (intent.symbol ?? market?.symbol ?? intent.tokenId).toUpperCase();
 
   return {
@@ -89,7 +92,7 @@ export async function executePaperTrade(
     mint: intent.mint ?? null,
     side: intent.side,
     size_usd: intent.sizeUsd,
-    simulated_fill_price_usd: fillPrice,
+    simulated_fill_price_usd: resolvedFillPrice,
     simulated_token_amount: simulatedTokenAmount,
     price_source: priceSource,
     filled_at: now().toISOString(),

@@ -1,0 +1,25 @@
+{
+  "name": "mind",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Mind — self-improving memory infrastructure for trading agents",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @mind/db migrate",
+    "agent:run": "pnpm --filter @mind/agent exec tsx src/cli.ts",
+    "clean": "pnpm -r exec rm -rf dist"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "typescript": "^5.7.2"
+  }
+}

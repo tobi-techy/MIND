@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mind.dev/schemas/trace.schema.json",
+  "title": "MindTrace",
+  "description": "Immutable structured record of one Mind agent run. Append-only audit material for later Fact/Case extraction.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trace_id",
+    "namespace",
+    "agent_id",
+    "started_at",
+    "ended_at",
+    "market_snapshot",
+    "regime_tags",
+    "steps",
+    "actions",
+    "mode"
+  ],
+  "properties": {
+    "trace_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "namespace": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Isolation boundary, e.g. strategy:…, agent:…, user:…"
+    },
+    "agent_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "mode": {
+      "type": "string",
+      "const": "paper",
+      "description": "Phase 0 critical path is paper only. Live mode is out of scope."
+    },
+    "market_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coingecko"],
+      "properties": {
+        "coingecko": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "solana": {
+          "type": ["object", "null"],
+          "additionalProperties": true
+        }
+      }
+    },
+    "regime_tags": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "content", "at"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["thought", "tool_call", "observation", "action", "retrieval"]
+          },
+          "content": {},
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "details"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["paper_trade", "research_note", "solana_swap"]
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "retrieval": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skills": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        },
+        "facts": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "outcome": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "scored_at": { "type": "string", "format": "date-time" },
+        "price_change_1h": { "type": ["number", "null"] },
+        "price_change_6h": { "type": ["number", "null"] },
+        "volume_confirmation": { "type": ["boolean", "null"] },
+        "pnl_usd": { "type": ["number", "null"] }
+      }
+    }
+  }
+}

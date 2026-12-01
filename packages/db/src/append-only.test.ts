@@ -12,11 +12,14 @@ loadEnv({ path: path.join(repoRoot, ".env") });
 const hasDb = Boolean(process.env.DATABASE_URL);
 
 describe("traces append-only guards", { skip: !hasDb }, () => {
-  it("rejects UPDATE, DELETE, and TRUNCATE on real rows", async () => {
+  it("rejects UPDATE, DELETE, and TRUNCATE without leaving rows", async () => {
     const pool = createPool();
+    const client = await pool.connect();
     const id = randomUUID();
+
     try {
-      await pool.query(
+      await client.query("BEGIN");
+      await client.query(
         `
           INSERT INTO traces (id, namespace, agent_id, started_at, ended_at, payload)
           VALUES (
@@ -45,16 +48,27 @@ describe("traces append-only guards", { skip: !hasDb }, () => {
         ],
       );
 
+      await client.query("SAVEPOINT sp_update");
       await assert.rejects(
-        () => pool.query("UPDATE traces SET agent_id = 'x' WHERE id = $1::uuid", [id]),
+        () => client.query("UPDATE traces SET agent_id = 'x' WHERE id = $1::uuid", [id]),
         /append-only/,
       );
+      await client.query("ROLLBACK TO SAVEPOINT sp_update");
+
+      await client.query("SAVEPOINT sp_delete");
       await assert.rejects(
-        () => pool.query("DELETE FROM traces WHERE id = $1::uuid", [id]),
+        () => client.query("DELETE FROM traces WHERE id = $1::uuid", [id]),
         /append-only/,
       );
-      await assert.rejects(() => pool.query("TRUNCATE traces"), /append-only/);
+      await client.query("ROLLBACK TO SAVEPOINT sp_delete");
+
+      await client.query("SAVEPOINT sp_truncate");
+      await assert.rejects(() => client.query("TRUNCATE traces"), /append-only/);
+      await client.query("ROLLBACK TO SAVEPOINT sp_truncate");
+
+      await client.query("ROLLBACK");
     } finally {
+      client.release();
       await pool.end();
     }
   });

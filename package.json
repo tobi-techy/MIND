@@ -9,10 +9,10 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --pretty false",
+    "typecheck": "tsc -b --pretty false && pnpm -r --if-present run typecheck:tests",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "pnpm --filter @mind/core test && pnpm --filter @mind/coingecko test && pnpm --filter @mind/paper-trade test && pnpm --filter @mind/db test",
+    "test": "pnpm --filter @mind/core test && pnpm --filter @mind/coingecko test && pnpm --filter @mind/paper-trade test && pnpm --filter @mind/db test && pnpm --filter @mind/agent test",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @mind/db migrate",

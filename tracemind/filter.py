@@ -13,10 +13,16 @@ from tracemind.time import as_utc, parse_utc
 
 
 def decision_at(decision_time: datetime | str) -> datetime:
-    """Parse the cutoff first. An empty store must not hide a bad timestamp."""
+    """Parse the cutoff first. An empty store must not hide a bad timestamp.
+
+    None and other non-timestamps raise ValueError, same shape as decide's
+    missing decision_time, not AttributeError.
+    """
+    if isinstance(decision_time, datetime):
+        return as_utc(decision_time)
     if isinstance(decision_time, str):
         return parse_utc(decision_time)
-    return as_utc(decision_time)
+    raise ValueError("decision_time must be a timezone-aware datetime or an ISO-8601 string")
 
 
 def exclusion_reason(item: Any, decision_time: datetime | str) -> str | None:

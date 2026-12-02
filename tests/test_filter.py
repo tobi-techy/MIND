@@ -29,6 +29,10 @@ class PointInTimeFilterTests(unittest.TestCase):
     def test_bad_decision_time_fails_on_an_empty_list(self) -> None:
         with self.assertRaises(ValueError):
             point_in_time_filter([], "not-a-time")
+        with self.assertRaises(ValueError):
+            point_in_time_filter([], None)
+        with self.assertRaises(ValueError):
+            point_in_time_filter([], 1_750_000_000)
 
     def test_does_not_mutate_input(self) -> None:
         items = [{"id": "late", "outcome_known_time": T0 + timedelta(days=1)}]

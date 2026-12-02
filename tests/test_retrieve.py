@@ -47,6 +47,8 @@ class RetrieveTests(unittest.TestCase):
             retrieve("q", "not-a-time", [])
         with self.assertRaises(ValueError):
             retrieve("q", "not-a-time", [missing])
+        with self.assertRaises(ValueError):
+            retrieve("q", None, [])
 
     def test_null_outcome_known_time_is_excluded(self) -> None:
         pending = {

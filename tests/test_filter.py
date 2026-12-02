@@ -26,6 +26,10 @@ class PointInTimeFilterTests(unittest.TestCase):
         kept = point_in_time_filter(items, "2025-06-01T00:00:00Z")
         self.assertEqual([item["id"] for item in kept], ["a", "c"])
 
+    def test_bad_decision_time_fails_on_an_empty_list(self) -> None:
+        with self.assertRaises(ValueError):
+            point_in_time_filter([], "not-a-time")
+
     def test_does_not_mutate_input(self) -> None:
         items = [{"id": "late", "outcome_known_time": T0 + timedelta(days=1)}]
         point_in_time_filter(items, T0)

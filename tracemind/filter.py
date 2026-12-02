@@ -12,23 +12,33 @@ from typing import Any, Sequence
 from tracemind.time import as_utc, parse_utc
 
 
+def decision_at(decision_time: datetime | str) -> datetime:
+    """Parse the cutoff first. An empty store must not hide a bad timestamp."""
+    if isinstance(decision_time, str):
+        return parse_utc(decision_time)
+    return as_utc(decision_time)
+
+
 def exclusion_reason(item: Any, decision_time: datetime | str) -> str | None:
     """Why this item cannot be used at decision_time, or None if it can.
 
     Missing outcome_known_time is excluded. A time after decision_time is excluded.
     An equal time stays. That matches the hard filter: exclude after, not a stricter before.
+    The cutoff is parsed before the item is inspected, so a bad timestamp fails
+    even when outcome_known_time is missing.
     """
+    cutoff = decision_at(decision_time)
     known = _outcome_known_time(item)
     if known is None:
         return "missing outcome_known_time"
-    decision_at = parse_utc(decision_time) if isinstance(decision_time, str) else as_utc(decision_time)
-    if known > decision_at:
+    if known > cutoff:
         return "outcome_known_time after decision_time"
     return None
 
 
 def point_in_time_filter(items: Sequence[Any], decision_time: datetime | str) -> list[Any]:
-    return [item for item in items if exclusion_reason(item, decision_time) is None]
+    cutoff = decision_at(decision_time)
+    return [item for item in items if exclusion_reason(item, cutoff) is None]
 
 
 def _outcome_known_time(item: Any) -> datetime | None:

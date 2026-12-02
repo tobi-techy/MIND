@@ -27,14 +27,8 @@ class SkillLoaderTests(unittest.TestCase):
         self.assertIn("not prose", str(caught.exception))
 
     def test_rejects_missing_applies_when(self) -> None:
-        path = SKILLS / "missing_selector.md"
-        path.write_text(
-            '```json\n{"id": "bare", "action": "decline"}\n```\n',
-            encoding="utf-8",
-        )
-        self.addCleanup(path.unlink)
         with self.assertRaises(SkillLoadError) as caught:
-            load_skill(path)
+            load_skill(SKILLS / "missing_selector.md")
         self.assertIn("no applies_when", str(caught.exception))
 
 

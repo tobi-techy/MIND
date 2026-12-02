@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
-from tracemind.filter import exclusion_reason
+from tracemind.filter import decision_at, exclusion_reason
 from tracemind.models import RetrievalLog, RetrievalResult
 from tracemind.time import as_utc
 
@@ -25,6 +25,7 @@ def retrieve(
 ) -> RetrievalResult:
     if not isinstance(query, str):
         raise TypeError("query must be a string")
+    cutoff = decision_at(decision_time)
     when = datetime.now(timezone.utc) if retrieval_ts is None else as_utc(retrieval_ts)
     candidates: list[str] = []
     selected: list[str] = []
@@ -33,7 +34,7 @@ def retrieve(
     for index, item in enumerate(items):
         item_id = _item_id(item, index)
         candidates.append(item_id)
-        reason = exclusion_reason(item, decision_time)
+        reason = exclusion_reason(item, cutoff)
         if reason is None:
             selected.append(item_id)
             kept.append(item)

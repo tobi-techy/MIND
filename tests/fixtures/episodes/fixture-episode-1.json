@@ -1,0 +1,16 @@
+{
+  "context_ref": "contexts/fixture-episode-1.json",
+  "decision": {
+    "action": "accept",
+    "reason": null
+  },
+  "decision_time": "2025-06-01T00:00:00Z",
+  "id": "fixture-episode-1",
+  "outcome_known_time": "2025-07-15T00:00:00Z",
+  "outcome_label": "survivor",
+  "rationale": "Fixture. Not a real token.",
+  "retrieved_ids": [],
+  "run_id": "fixture-run",
+  "synthetic": true,
+  "ts": "2025-07-15T00:00:00Z"
+}

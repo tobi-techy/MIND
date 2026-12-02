@@ -2,7 +2,7 @@
 
 Python library for point-in-time episode traces and a deterministic checklist. Import it into an agent. TraceMind does not place trades.
 
-`decide(context, memories)` is the decision. It is deterministic given the context and the memory list. Baseline is the same call with `memories=[]`. A later phase can pass skills without rewriting the checklist. Hard declines are not overridable.
+`decide(context, memories)` is the decision. It is deterministic given the context and the memory list. Baseline is the same call with `memories=[]`. A loaded skill is another item in that list. Hard declines are not overridable.
 
 Thresholds, written down before any held-out run: liquidity under 15000 USD, token age under 48 hours. They are not tuned on a holdout.
 
@@ -10,7 +10,7 @@ A fact with no `as_of` is absent. It is not treated as current.
 
 ## Install
 
-Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4.
+Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4, checked on PyPI on 2 Dec 2026 (released 19 Nov 2026). The build backend is setuptools 84.2.1, the current PyPI release the same day. No other libraries.
 
 ```bash
 python -m venv .venv
@@ -40,6 +40,46 @@ result = decide(context, [])
 ```
 
 `result.action` is `"accept"` or `"decline"`. A decline's `reason` is the checklist code, or the id of the skill that fired.
+
+Today, pass `memories=[]`. Later, pass a skill loaded from markdown. The selector is the JSON block. Prose in the file is not a rule, and a file with no structured `applies_when` is rejected.
+
+```python
+from pathlib import Path
+
+from tracemind import load_skill
+
+skill = load_skill(Path("examples/fixture_skill.md"))
+later = decide(context, [skill])
+```
+
+The context above has no `fixture_flag`, so that skill does not fire. [examples/agent_call.py](examples/agent_call.py) is the copyable version: `decide(context, [])` first, then the same call with the loaded skill. It does not place a trade.
+
+## Retrieve
+
+`retrieve(query, decision_time, items)` keeps items whose `outcome_known_time` is present and at or before `decision_time`. A missing time is excluded. A later time is excluded. An equal time stays, same as `point_in_time_filter`. An empty list is a valid store.
+
+`query` is written on the log. It does not select or rank. This package does not score, so `scores` is an empty list.
+
+```python
+from tracemind import retrieve
+
+found = retrieve("fixture-query", when, items)
+found.items
+found.log.selected
+found.log.excluded_reasons
+```
+
+## CLI
+
+`python -m tracemind` uses the stdlib argument parser. `decide` with no `--memory` is the empty memory list. `retrieve` reads a JSON list.
+
+```bash
+python -m tracemind decide tests/fixtures/contexts/fixture-episode-1.json
+python -m tracemind decide tests/fixtures/contexts/fixture-episode-1.json --memory examples/fixture_skill.md
+python -m tracemind retrieve tests/fixtures/memory-items.json --decision-time 2025-06-01T00:00:00Z --query fixture-query
+python -m tracemind list episodes
+python -m tracemind read episodes <id>
+```
 
 ## Episodes
 

@@ -1,0 +1,37 @@
+[
+  {
+    "id": "fixture-fact-early",
+    "field": "fixture_flag",
+    "value": true,
+    "as_of": "2025-05-01T00:00:00Z",
+    "outcome_known_time": "2025-05-15T00:00:00Z",
+    "synthetic": true,
+    "source": "fixture"
+  },
+  {
+    "id": "fixture-fact-same",
+    "field": "fixture_flag",
+    "value": true,
+    "as_of": "2025-05-01T00:00:00Z",
+    "outcome_known_time": "2025-06-01T00:00:00Z",
+    "synthetic": true,
+    "source": "fixture"
+  },
+  {
+    "id": "fixture-fact-late",
+    "field": "fixture_flag",
+    "value": true,
+    "as_of": "2025-05-01T00:00:00Z",
+    "outcome_known_time": "2025-08-01T00:00:00Z",
+    "synthetic": true,
+    "source": "fixture"
+  },
+  {
+    "id": "fixture-fact-missing",
+    "field": "fixture_flag",
+    "value": false,
+    "as_of": "2025-05-01T00:00:00Z",
+    "synthetic": true,
+    "source": "fixture"
+  }
+]

@@ -99,6 +99,27 @@ class Skill(TraceModel):
         return self
 
 
+class RetrievalLog(TraceModel):
+    """One retrieval. scores is empty until a ranker exists. Do not invent scores."""
+
+    episode_id: str | None = None
+    query: str
+    candidates: list[str]
+    scores: list[float] = Field(default_factory=list)
+    selected: list[str]
+    excluded_reasons: list[str]
+    retrieval_ts: UtcDateTime
+
+
+class RetrievalResult(TraceModel):
+    """Kept items, in input order, plus the log for this call."""
+
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+
+    items: list[Any]
+    log: RetrievalLog
+
+
 class MemoryFact(TraceModel):
     id: str = Field(min_length=1)
     field: str = Field(min_length=1)

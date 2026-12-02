@@ -4,10 +4,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import tracemind.store as store_mod
 from tracemind import (
     Context,
     Decision,
@@ -231,6 +233,102 @@ class StoreTests(unittest.TestCase):
         )
         self.assertTrue(path.is_file())
         self.assertEqual([item.id for item in list_episodes(episode_dir)], ["fixture-episode-write"])
+
+    def test_failed_publish_does_not_leave_an_orphan_snapshot(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        real_link = store_mod.os.link
+
+        def fail_episode_link(src: str, dst: str) -> None:
+            if str(dst).endswith("/fixture-retry.json") and "/episodes/" in str(dst):
+                raise OSError("simulated publish failure")
+            real_link(src, dst)
+
+        store_mod.os.link = fail_episode_link
+        try:
+            with self.assertRaises(OSError):
+                write_episode(
+                    root / "episodes",
+                    episode("fixture-retry"),
+                    context(),
+                    context_directory=root / "contexts",
+                    allow_synthetic=True,
+                )
+        finally:
+            store_mod.os.link = real_link
+        self.assertFalse((root / "contexts" / "fixture-retry.json").exists())
+        path = write_episode(
+            root / "episodes",
+            episode("fixture-retry"),
+            context(),
+            context_directory=root / "contexts",
+            allow_synthetic=True,
+        )
+        self.assertEqual(read_episode(path.parent, "fixture-retry").id, "fixture-retry")
+
+    def test_unreferenced_snapshot_does_not_block_retry(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        contexts = root / "contexts"
+        contexts.mkdir()
+        (contexts / "fixture-orphan.json").write_text("{not json", encoding="utf-8")
+        write_episode(
+            root / "episodes",
+            episode("fixture-orphan"),
+            context(),
+            context_directory=contexts,
+            allow_synthetic=True,
+        )
+        self.assertEqual(read_context(root / "episodes", read_episode(root / "episodes", "fixture-orphan")).mint, "fixture")
+
+    def test_referenced_snapshot_is_not_replaced(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        episodes = root / "episodes"
+        contexts = root / "contexts"
+        episodes.mkdir()
+        contexts.mkdir()
+        owner = episode("fixture-other").model_copy(update={"context_ref": "contexts/fixture-shared.json"})
+        (episodes / "fixture-other.json").write_text(owner.model_dump_json(), encoding="utf-8")
+        (contexts / "fixture-shared.json").write_text("keep-me", encoding="utf-8")
+        with self.assertRaises(EpisodeExistsError):
+            write_episode(
+                episodes,
+                episode("fixture-shared"),
+                context(),
+                context_directory=contexts,
+                allow_synthetic=True,
+            )
+        self.assertEqual((contexts / "fixture-shared.json").read_text(encoding="utf-8"), "keep-me")
+
+    def test_concurrent_same_id_leaves_one_complete_episode(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        errors: list[BaseException] = []
+
+        def attempt(reason: str | None) -> None:
+            try:
+                write_episode(
+                    root / "episodes",
+                    episode("fixture-race", reason=reason),
+                    context(),
+                    context_directory=root / "contexts",
+                    allow_synthetic=True,
+                )
+            except EpisodeExistsError as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=attempt, args=(None,)),
+            threading.Thread(target=attempt, args=("mint_authority",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        loaded = read_episode(root / "episodes", "fixture-race")
+        self.assertIn(loaded.decision.reason, (None, "mint_authority"))
+        self.assertEqual(len(errors), 1)
 
     def test_written_timestamps_use_zulu(self) -> None:
         root = Path(tempfile.mkdtemp())

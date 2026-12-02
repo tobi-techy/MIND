@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -76,9 +77,17 @@ class EpisodeStore:
         path = self.episode_dir / f"{episode.id}.json"
         if path.exists():
             raise EpisodeExistsError(episode.id, path)
-        if supplied:
-            self._write_context(episode, context)
-        self._create_exclusive(path, episode)
+        context_path = self._write_context(episode, context) if supplied else None
+        try:
+            self._create_exclusive(path, episode)
+        except Exception:
+            if (
+                context_path is not None
+                and context_path.is_file()
+                and not self._snapshot_is_referenced(context_path)
+            ):
+                context_path.unlink()
+            raise
         return path
 
     def list_episodes(self) -> list[Episode]:
@@ -124,7 +133,7 @@ class EpisodeStore:
         if fact.as_of > decision_time:
             raise ValueError(f"{name} as_of is after decision_time")
 
-    def _write_context(self, episode: Episode, context: Context) -> None:
+    def _write_context(self, episode: Episode, context: Context) -> Path:
         if self.context_dir is None:
             raise ValueError("context_directory is required to store a snapshot")
         expected = self._expected_ref(episode.id)
@@ -133,8 +142,24 @@ class EpisodeStore:
         self.context_dir.mkdir(parents=True, exist_ok=True)
         path = self.context_dir / f"{episode.id}.json"
         if path.exists():
-            raise EpisodeExistsError(episode.id, path)
+            if self._snapshot_is_referenced(path):
+                raise EpisodeExistsError(episode.id, path)
+            path.unlink()
         self._create_exclusive(path, context)
+        return path
+
+    def _snapshot_is_referenced(self, path: Path) -> bool:
+        if not self.episode_dir.is_dir():
+            return False
+        target = path.resolve()
+        for episode_path in sorted(self.episode_dir.glob("*.json")):
+            episode = self._read_path(episode_path)
+            try:
+                if self._resolve_ref(episode.context_ref) == target:
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def _expected_ref(self, episode_id: str) -> str:
         if self.context_dir is None:
@@ -169,9 +194,10 @@ class EpisodeStore:
 
     def _create_exclusive(self, path: Path, model: BaseModel) -> None:
         encoded = json.dumps(model.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
-        partial = path.with_name(f".{path.name}.{os.getpid()}.partial")
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".partial", dir=path.parent)
+        partial = Path(name)
         try:
-            with partial.open("w", encoding="utf-8") as handle:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -33,6 +33,19 @@ class DecisionTests(unittest.TestCase):
         result = decide(clean(mint_authority_active=True), [])
         self.assertEqual(result, Decision(action="decline", reason="mint_authority"))
 
+    def test_lp_removed_declines_and_is_not_overridable(self) -> None:
+        ctx = clean(lp_removed=True)
+        self.assertEqual(decide(ctx, []), Decision(action="decline", reason="lp_removed"))
+        skill = Skill(
+            id="fixture_soft_override",
+            version=1,
+            valid_from=T0,
+            action="accept",
+            applies_when=[Clause(field="lp_removed", op="eq", value=True)],
+            overrides=["lp_removed", "thin_liquidity"],
+        )
+        self.assertEqual(decide(ctx, [skill]), Decision(action="decline", reason="lp_removed"))
+
     def test_freeze_authority_declines(self) -> None:
         result = decide(clean(freeze_authority_active=True), [])
         self.assertEqual(result, Decision(action="decline", reason="freeze_authority"))

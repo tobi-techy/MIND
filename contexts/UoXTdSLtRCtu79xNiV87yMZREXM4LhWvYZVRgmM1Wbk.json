@@ -1,6 +1,11 @@
 {
   "decision_time": "2025-09-13T12:24:31Z",
   "facts": {
+    "lp_removed": {
+      "as_of": "2025-09-11T12:45:38Z",
+      "source": "Solana RPC",
+      "value": true
+    },
     "token_age_hours": {
       "as_of": "2025-09-13T12:24:31Z",
       "source": "Data by Coingecko API",

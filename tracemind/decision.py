@@ -31,6 +31,8 @@ def decide(context: Context, memories: Sequence[Any] | None = None) -> Decision:
         return decline("mint_authority")
     if _is_true(context, "freeze_authority_active"):
         return decline("freeze_authority")
+    if _is_true(context, "lp_removed"):
+        return decline("lp_removed")
 
     skills, facts = _split_memories(memories, context)
     skills = _skills_valid_at(skills, context.decision_time)

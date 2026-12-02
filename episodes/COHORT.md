@@ -11,3 +11,5 @@ No removal event was not treated as a survivor. Pools 1-18 had no withdraw in th
 Repeat-deployer rugs: not scanned. That stratum is not filled and is not claimed empty.
 Losses: not labeled. A quiet price is not a loss.
 Survivors that clear locked LP and top-10 under 40%: 0. Holder concentration and historical liquidity were not used.
+
+All 18 withdraws were already on chain before the 48-hour decision. `lp_removed` is in each snapshot with `as_of` at that withdraw. The checklist declines on it. These are labeled rugs, not a demo delta. A token the checklist accepts is still missing. No notebook skill was added.

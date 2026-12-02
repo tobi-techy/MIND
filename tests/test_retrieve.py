@@ -41,6 +41,15 @@ class RetrieveTests(unittest.TestCase):
         self.assertEqual(result.log.episode_id, "fixture-episode-1")
         self.assertEqual(len(items), 4)
 
+    def test_bad_decision_time_fails_when_nothing_is_dated(self) -> None:
+        missing = {"id": "fixture-fact-missing", "outcome_known_time": None, "synthetic": True}
+        with self.assertRaises(ValueError):
+            retrieve("q", "not-a-time", [])
+        with self.assertRaises(ValueError):
+            retrieve("q", "not-a-time", [missing])
+        with self.assertRaises(ValueError):
+            retrieve("q", None, [])
+
     def test_null_outcome_known_time_is_excluded(self) -> None:
         pending = {
             "id": "fixture-fact-null",

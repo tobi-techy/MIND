@@ -1,0 +1,32 @@
+{
+  "decision_time": "2025-06-01T00:00:00Z",
+  "facts": {
+    "fixture_flag": {
+      "as_of": "2025-06-01T00:00:00Z",
+      "source": "fixture",
+      "value": true
+    },
+    "freeze_authority_active": {
+      "as_of": "2025-06-01T00:00:00Z",
+      "source": "fixture",
+      "value": false
+    },
+    "liquidity_usd": {
+      "as_of": "2025-06-01T00:00:00Z",
+      "source": "fixture",
+      "value": 20000
+    },
+    "mint_authority_active": {
+      "as_of": "2025-06-01T00:00:00Z",
+      "source": "fixture",
+      "value": false
+    },
+    "token_age_hours": {
+      "as_of": "2025-06-01T00:00:00Z",
+      "source": "fixture",
+      "value": 72
+    }
+  },
+  "mint": "fixture",
+  "synthetic": true
+}

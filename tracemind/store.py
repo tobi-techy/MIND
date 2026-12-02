@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
@@ -12,6 +13,23 @@ from pydantic import BaseModel
 
 from tracemind.models import Context, Episode, Fact
 from tracemind.time import as_utc
+
+
+class _IdLock:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.fd: int | None = None
+
+    def __enter__(self) -> "_IdLock":
+        self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        if self.fd is not None:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+        return False
 
 
 class EpisodeExistsError(FileExistsError):
@@ -66,29 +84,33 @@ class EpisodeStore:
 
     def write(self, episode: Episode, context: Context | None = None) -> Path:
         supplied = context is not None
-        if context is None:
-            context = self._load_referenced_context(episode)
-        self._reject_fixture(episode.synthetic, context)
-        self._validate_context(episode, context)
+        if supplied:
+            self._reject_fixture(episode.synthetic, context)
+            self._validate_context(episode, context)
         self.episode_dir.mkdir(parents=True, exist_ok=True)
-        existing = self._find_id(episode.id)
-        if existing is not None:
-            raise EpisodeExistsError(episode.id, existing)
-        path = self.episode_dir / f"{episode.id}.json"
-        if path.exists():
-            raise EpisodeExistsError(episode.id, path)
-        context_path = self._write_context(episode, context) if supplied else None
-        try:
-            self._create_exclusive(path, episode)
-        except Exception:
-            if (
-                context_path is not None
-                and context_path.is_file()
-                and not self._snapshot_is_referenced(context_path)
-            ):
-                context_path.unlink()
-            raise
-        return path
+        with _IdLock(self.episode_dir / f".{episode.id}.lock"):
+            if not supplied:
+                context = self._load_referenced_context(episode)
+                self._reject_fixture(episode.synthetic, context)
+                self._validate_context(episode, context)
+            existing = self._find_id(episode.id)
+            if existing is not None:
+                raise EpisodeExistsError(episode.id, existing)
+            path = self.episode_dir / f"{episode.id}.json"
+            if path.exists():
+                raise EpisodeExistsError(episode.id, path)
+            context_path = self._write_context(episode, context) if supplied else None
+            try:
+                self._create_exclusive(path, episode)
+            except Exception:
+                if (
+                    context_path is not None
+                    and context_path.is_file()
+                    and not self._snapshot_is_referenced(context_path)
+                ):
+                    context_path.unlink()
+                raise
+            return path
 
     def list_episodes(self) -> list[Episode]:
         if not self.episode_dir.is_dir():

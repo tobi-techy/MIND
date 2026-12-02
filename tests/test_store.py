@@ -301,6 +301,48 @@ class StoreTests(unittest.TestCase):
             )
         self.assertEqual((contexts / "fixture-shared.json").read_text(encoding="utf-8"), "keep-me")
 
+    def test_concurrent_writers_keep_the_winners_snapshot(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        younger = context()
+        older = context().model_copy(
+            update={
+                "facts": {
+                    **context().facts,
+                    "token_age_hours": Fact(value=100, as_of=T0, source="fixture"),
+                }
+            }
+        )
+        written: list[int] = []
+        errors: list[BaseException] = []
+
+        def attempt(snapshot: Context, age: int) -> None:
+            try:
+                write_episode(
+                    root / "episodes",
+                    episode("fixture-race"),
+                    snapshot,
+                    context_directory=root / "contexts",
+                    allow_synthetic=True,
+                )
+                written.append(age)
+            except EpisodeExistsError as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=attempt, args=(younger, 72)),
+            threading.Thread(target=attempt, args=(older, 100)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        loaded = read_episode(root / "episodes", "fixture-race")
+        snapshot = read_context(root / "episodes", loaded)
+        self.assertEqual(len(written), 1)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(snapshot.facts["token_age_hours"].value, written[0])
+
     def test_concurrent_same_id_leaves_one_complete_episode(self) -> None:
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)

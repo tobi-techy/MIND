@@ -6,11 +6,14 @@ tuned on a holdout. Baseline is `decide(context, [])`.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Sequence
 
 from tracemind.filter import point_in_time_filter
 from tracemind.models import Clause, Context, Decision, Skill
 from tracemind.time import as_utc, parse_utc
+
+log = logging.getLogger(__name__)
 
 THIN_LIQUIDITY_USD = 15_000
 TOO_NEW_HOURS = 48
@@ -30,6 +33,7 @@ def decide(context: Context, memories: Sequence[Any] | None = None) -> Decision:
         return decline("freeze_authority")
 
     skills, facts = _split_memories(memories, context)
+    skills = _skills_valid_at(skills, context.decision_time)
     view = _view(context, facts)
     selected = [skill for skill in skills if _applies(skill, view)]
     for skill in selected:
@@ -79,6 +83,9 @@ def _split_memories(memories: Sequence[Any], context: Context) -> tuple[list[Ski
         if parsed is None:
             continue
         field, value = parsed
+        if context.has(field):
+            log.info("memory field %s not merged over current-token fact", field)
+            continue
         facts[field] = value
     return skills, facts
 
@@ -99,11 +106,38 @@ def _skill(item: Any) -> Skill:
     return Skill.model_validate(
         {
             "id": item.id,
+            "version": getattr(item, "version", 1),
+            "valid_from": getattr(item, "valid_from", None),
             "action": item.action,
             "applies_when": item.applies_when,
             "overrides": getattr(item, "overrides", []),
         }
     )
+
+
+def _skills_valid_at(skills: Sequence[Skill], decision_time) -> list[Skill]:
+    eligible: list[Skill] = []
+    for skill in skills:
+        if skill.valid_from is None:
+            log.info("skill %s v%s has no valid_from; not applied", skill.id, skill.version)
+            continue
+        if skill.valid_from > decision_time:
+            log.info("skill %s v%s valid_from is after decision_time; not applied", skill.id, skill.version)
+            continue
+        eligible.append(skill)
+    latest: dict[str, Skill] = {}
+    for skill in eligible:
+        current = latest.get(skill.id)
+        if current is None or skill.version > current.version:
+            latest[skill.id] = skill
+    chosen: list[Skill] = []
+    seen: set[str] = set()
+    for skill in eligible:
+        if skill.id in seen:
+            continue
+        seen.add(skill.id)
+        chosen.append(latest[skill.id])
+    return chosen
 
 
 def _memory_fact(item: Any, context: Context) -> tuple[str, Any] | None:
@@ -115,6 +149,8 @@ def _memory_fact(item: Any, context: Context) -> tuple[str, Any] | None:
         field = getattr(item, "field", None) or getattr(item, "predicate", None)
         value = getattr(item, "value", None)
         as_of = getattr(item, "as_of", None)
+    if not _memory_scope_applies(item, context):
+        return None
     if not isinstance(field, str) or not field or as_of is None:
         return None
     if isinstance(as_of, str):
@@ -124,6 +160,24 @@ def _memory_fact(item: Any, context: Context) -> tuple[str, Any] | None:
     if as_of > context.decision_time:
         return None
     return field, value
+
+
+def _memory_scope_applies(item: Any, context: Context) -> bool:
+    mint = _attr(item, "mint")
+    pattern = _attr(item, "pattern")
+    if isinstance(mint, str) and mint and mint != context.mint:
+        log.info("memory for mint %s not applied to %s", mint, context.mint)
+        return False
+    if not (isinstance(mint, str) and mint) and not (isinstance(pattern, str) and pattern):
+        log.info("memory has no mint or pattern; not applied")
+        return False
+    return True
+
+
+def _attr(item: Any, name: str) -> Any:
+    if isinstance(item, dict):
+        return item.get(name)
+    return getattr(item, name, None)
 
 
 def _view(context: Context, facts: dict[str, Any]) -> dict[str, Any]:
@@ -140,20 +194,27 @@ def _clause_matches(clause: Clause, view: dict[str, Any]) -> bool:
     if clause.field not in view:
         return False
     left = view[clause.field]
+    if left is None:
+        log.info("clause %s %s did not match; value is missing", clause.field, clause.op)
+        return False
     right = clause.value
     op = clause.op
-    if op == "eq":
-        return left == right
-    if op == "ne":
-        return left != right
-    if op == "lt":
-        return left < right
-    if op == "lte":
-        return left <= right
-    if op == "gt":
-        return left > right
-    if op == "gte":
-        return left >= right
+    try:
+        if op == "eq":
+            return left == right
+        if op == "ne":
+            return left != right
+        if op == "lt":
+            return left < right
+        if op == "lte":
+            return left <= right
+        if op == "gt":
+            return left > right
+        if op == "gte":
+            return left >= right
+    except TypeError:
+        log.info("clause %s %s did not match; value is not comparable", clause.field, clause.op)
+        return False
     raise ValueError(f"unknown applies_when op: {op}")
 
 

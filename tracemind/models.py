@@ -88,6 +88,8 @@ class Clause(TraceModel):
 
 class Skill(TraceModel):
     id: str = Field(min_length=1)
+    version: int = Field(default=1, ge=1)
+    valid_from: UtcDateTime | None = None
     action: Literal["accept", "decline"]
     applies_when: list[Clause] = Field(min_length=1)
     overrides: list[str] = Field(default_factory=list)
@@ -127,6 +129,8 @@ class MemoryFact(TraceModel):
     as_of: UtcDateTime
     outcome_known_time: UtcDateTime | None = None
     source: str | None = None
+    mint: str | None = None
+    pattern: str | None = None
 
 
 class Episode(TraceModel):

@@ -1,0 +1,173 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from tracemind import (
+    Context,
+    Decision,
+    Episode,
+    EpisodeExistsError,
+    Fact,
+    decide,
+    list_episodes,
+    read_context,
+    read_episode,
+    write_episode,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_EPISODES = ROOT / "tests" / "fixtures" / "episodes"
+T0 = datetime(2025, 6, 1, tzinfo=timezone.utc)
+KNOWN = datetime(2025, 7, 15, tzinfo=timezone.utc)
+
+
+def episode(episode_id: str, *, synthetic: bool = True, reason: str | None = None) -> Episode:
+    action = "accept" if reason is None else "decline"
+    return Episode(
+        id=episode_id,
+        run_id="fixture-run",
+        ts=KNOWN,
+        decision_time=T0,
+        context_ref=f"contexts/{episode_id}.json",
+        retrieved_ids=[],
+        decision=Decision(action=action, reason=reason),
+        rationale="Fixture. Not a real token.",
+        outcome_label="pending" if reason else "survivor",
+        outcome_known_time=None if reason else KNOWN,
+        synthetic=synthetic,
+    )
+
+
+def context() -> Context:
+    return Context(
+        mint="fixture",
+        synthetic=True,
+        decision_time=T0,
+        facts={
+            "mint_authority_active": Fact(value=False, as_of=T0, source="fixture"),
+            "freeze_authority_active": Fact(value=False, as_of=T0, source="fixture"),
+            "liquidity_usd": Fact(value=20_000, as_of=T0, source="fixture"),
+            "token_age_hours": Fact(value=72, as_of=T0, source="fixture"),
+        },
+    )
+
+
+class StoreTests(unittest.TestCase):
+    def test_refuses_to_overwrite_existing_id(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        first = episode("fixture-episode-write")
+        path = write_episode(
+            root / "episodes",
+            first,
+            context(),
+            context_directory=root / "contexts",
+            allow_synthetic=True,
+        )
+        original = path.read_text(encoding="utf-8")
+        replacement = episode("fixture-episode-write", reason="mint_authority")
+        with self.assertRaises(EpisodeExistsError):
+            write_episode(
+                root / "episodes",
+                replacement,
+                context(),
+                context_directory=root / "contexts",
+                allow_synthetic=True,
+            )
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        self.assertEqual(read_episode(root / "episodes", first.id).run_id, "fixture-run")
+
+    def test_refuses_id_collision_under_a_different_filename(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        episode_dir = root / "episodes"
+        episode_dir.mkdir()
+        (episode_dir / "not-the-id.json").write_text(
+            episode("fixture-hidden").model_dump_json(),
+            encoding="utf-8",
+        )
+        with self.assertRaises(EpisodeExistsError):
+            write_episode(episode_dir, episode("fixture-hidden"), allow_synthetic=True)
+
+    def test_refuses_fixture_in_real_store(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        with self.assertRaises(ValueError):
+            write_episode(root / "episodes", episode("fixture-episode-write"), context())
+        self.assertFalse((root / "episodes").exists() and any((root / "episodes").glob("*.json")))
+
+    def test_refuses_fact_without_as_of(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        blind = Context(
+            mint="fixture",
+            synthetic=True,
+            decision_time=T0,
+            facts={"liquidity_usd": Fact(value=1, as_of=None, source="fixture")},
+        )
+        with self.assertRaises(ValueError):
+            write_episode(
+                root / "episodes",
+                episode("fixture-blind"),
+                blind,
+                context_directory=root / "contexts",
+                allow_synthetic=True,
+            )
+
+    def test_list_and_read_fixture_directory(self) -> None:
+        listed = list_episodes(FIXTURE_EPISODES)
+        self.assertEqual([item.id for item in listed], ["fixture-episode-1"])
+        loaded = read_episode(FIXTURE_EPISODES, "fixture-episode-1")
+        self.assertTrue(loaded.synthetic)
+        self.assertEqual(loaded.outcome_label, "survivor")
+        snapshot = read_context(FIXTURE_EPISODES, loaded)
+        self.assertEqual(snapshot.mint, "fixture")
+        self.assertTrue(snapshot.synthetic)
+        self.assertEqual(decide(snapshot, []).action, "accept")
+
+    def test_cli_lists_and_reads(self) -> None:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT)
+        listed = subprocess.run(
+            [sys.executable, "-m", "tracemind", "list", str(FIXTURE_EPISODES)],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertIn("fixture-episode-1", listed.stdout)
+        self.assertIn("synthetic", listed.stdout)
+        shown = subprocess.run(
+            [sys.executable, "-m", "tracemind", "read", str(FIXTURE_EPISODES), "fixture-episode-1"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertIn('"mint": "fixture"', shown.stdout)
+        self.assertIn("Fixture. Not a real token.", shown.stdout)
+
+    def test_written_timestamps_use_zulu(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        path = write_episode(
+            root / "episodes",
+            episode("fixture-zulu"),
+            context(),
+            context_directory=root / "contexts",
+            allow_synthetic=True,
+        )
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(payload["decision_time"].endswith("Z"))
+
+
+if __name__ == "__main__":
+    unittest.main()

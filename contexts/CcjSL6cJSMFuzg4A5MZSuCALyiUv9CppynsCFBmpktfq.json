@@ -1,0 +1,12 @@
+{
+  "decision_time": "2025-06-14T12:24:53Z",
+  "facts": {
+    "token_age_hours": {
+      "as_of": "2025-06-14T12:24:53Z",
+      "source": "Data by Coingecko API",
+      "value": 48
+    }
+  },
+  "mint": "CcjSL6cJSMFuzg4A5MZSuCALyiUv9CppynsCFBmpktfq",
+  "synthetic": false
+}

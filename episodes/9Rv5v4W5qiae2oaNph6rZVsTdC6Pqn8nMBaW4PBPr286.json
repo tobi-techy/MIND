@@ -1,0 +1,16 @@
+{
+  "context_ref": "contexts/9Rv5v4W5qiae2oaNph6rZVsTdC6Pqn8nMBaW4PBPr286.json",
+  "decision": {
+    "action": "accept",
+    "reason": null
+  },
+  "decision_time": "2025-08-30T12:20:53Z",
+  "id": "9Rv5v4W5qiae2oaNph6rZVsTdC6Pqn8nMBaW4PBPr286",
+  "outcome_known_time": "2025-08-28T12:38:25Z",
+  "outcome_label": "rug",
+  "rationale": "Checklist accept. Outcome rug: a withdraw instruction on the pool owner program, with this pool in the accounts, inside 30 days of first pool time. LP amount 70710678018. No removal was not treated as a survivor. Data by Coingecko API.",
+  "retrieved_ids": [],
+  "run_id": "baseline-phase1",
+  "synthetic": false,
+  "ts": "2026-12-02T15:33:41.126258Z"
+}

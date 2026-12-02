@@ -64,9 +64,11 @@ class EpisodeStore:
         self.allow_synthetic = allow_synthetic
 
     def write(self, episode: Episode, context: Context | None = None) -> Path:
+        supplied = context is not None
+        if context is None:
+            context = self._load_referenced_context(episode)
         self._reject_fixture(episode.synthetic, context)
-        if context is not None:
-            self._validate_context(episode, context)
+        self._validate_context(episode, context)
         self.episode_dir.mkdir(parents=True, exist_ok=True)
         existing = self._find_id(episode.id)
         if existing is not None:
@@ -74,7 +76,7 @@ class EpisodeStore:
         path = self.episode_dir / f"{episode.id}.json"
         if path.exists():
             raise EpisodeExistsError(episode.id, path)
-        if context is not None:
+        if supplied:
             self._write_context(episode, context)
         self._create_exclusive(path, episode)
         return path
@@ -92,6 +94,9 @@ class EpisodeStore:
         return self._read_path(path)
 
     def read_context(self, episode: Episode) -> Context:
+        return self._load_referenced_context(episode)
+
+    def _load_referenced_context(self, episode: Episode) -> Context:
         path = self._resolve_ref(episode.context_ref)
         if not path.is_file():
             raise FileNotFoundError(f"context_ref does not resolve: {episode.context_ref}")
@@ -164,10 +169,15 @@ class EpisodeStore:
 
     def _create_exclusive(self, path: Path, model: BaseModel) -> None:
         encoded = json.dumps(model.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        partial = path.with_name(f".{path.name}.{os.getpid()}.partial")
         try:
-            fd = os.open(path, flags, 0o644)
-        except FileExistsError as exc:
-            raise EpisodeExistsError(path.stem, path) from exc
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(encoded)
+            with partial.open("w", encoding="utf-8") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(partial, path)
+            except FileExistsError as exc:
+                raise EpisodeExistsError(path.stem, path) from exc
+        finally:
+            partial.unlink(missing_ok=True)

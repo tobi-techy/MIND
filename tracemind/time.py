@@ -12,7 +12,7 @@ def as_utc(value: datetime) -> datetime:
 
 
 def format_utc(value: datetime) -> str:
-    return as_utc(value).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return as_utc(value).isoformat().replace("+00:00", "Z")
 
 
 def parse_utc(value: str) -> datetime:

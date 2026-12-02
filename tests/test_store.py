@@ -16,6 +16,7 @@ from tracemind import (
     Fact,
     decide,
     list_episodes,
+    point_in_time_filter,
     read_context,
     read_episode,
     write_episode,
@@ -92,6 +93,12 @@ class StoreTests(unittest.TestCase):
             episode("fixture-hidden").model_dump_json(),
             encoding="utf-8",
         )
+        contexts = root / "contexts"
+        contexts.mkdir()
+        (contexts / "fixture-hidden.json").write_text(
+            context().model_dump_json(),
+            encoding="utf-8",
+        )
         with self.assertRaises(EpisodeExistsError):
             write_episode(episode_dir, episode("fixture-hidden"), allow_synthetic=True)
 
@@ -154,6 +161,76 @@ class StoreTests(unittest.TestCase):
         )
         self.assertIn('"mint": "fixture"', shown.stdout)
         self.assertIn("Fixture. Not a real token.", shown.stdout)
+
+    def test_omitted_context_still_refuses_fixture_snapshot(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        contexts = root / "contexts"
+        contexts.mkdir()
+        (contexts / "real-looking.json").write_text(context().model_dump_json(), encoding="utf-8")
+        real = episode("real-looking", synthetic=False)
+        with self.assertRaises(ValueError):
+            write_episode(root / "episodes", real)
+        self.assertFalse((root / "episodes").exists() and any((root / "episodes").glob("*.json")))
+
+    def test_omitted_context_refuses_future_fact(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        leaked = context()
+        leaked.facts["liquidity_usd"] = Fact(value=1, as_of=T0 + timedelta(days=1), source="fixture")
+        contexts = root / "contexts"
+        contexts.mkdir()
+        (contexts / "fixture-future.json").write_text(leaked.model_dump_json(), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            write_episode(root / "episodes", episode("fixture-future"), allow_synthetic=True)
+        self.assertEqual(list((root / "episodes").glob("*.json")), [])
+
+    def test_subsecond_outcome_time_survives_and_stays_hidden(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        decision_at = datetime(2025, 6, 1, 0, 0, 0, 500000, tzinfo=timezone.utc)
+        known_at = datetime(2025, 6, 1, 0, 0, 0, 900000, tzinfo=timezone.utc)
+        stored = Episode(
+            id="fixture-subsecond",
+            run_id="fixture-run",
+            ts=known_at,
+            decision_time=decision_at,
+            context_ref="contexts/fixture-subsecond.json",
+            retrieved_ids=[],
+            decision=Decision(action="accept", reason=None),
+            rationale="Fixture. Not a real token.",
+            outcome_label="survivor",
+            outcome_known_time=known_at,
+            synthetic=True,
+        )
+        snapshot = context().model_copy(update={"decision_time": decision_at})
+        write_episode(
+            root / "episodes",
+            stored,
+            snapshot,
+            context_directory=root / "contexts",
+            allow_synthetic=True,
+        )
+        loaded = read_episode(root / "episodes", stored.id)
+        self.assertEqual(loaded.outcome_known_time, known_at)
+        self.assertEqual(loaded.decision_time, decision_at)
+        self.assertEqual(point_in_time_filter([loaded], decision_at), [])
+
+    def test_partial_file_does_not_block_a_later_write(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        episode_dir = root / "episodes"
+        episode_dir.mkdir()
+        (episode_dir / ".fixture-episode-write.json.1.partial").write_text("", encoding="utf-8")
+        path = write_episode(
+            episode_dir,
+            episode("fixture-episode-write"),
+            context(),
+            context_directory=root / "contexts",
+            allow_synthetic=True,
+        )
+        self.assertTrue(path.is_file())
+        self.assertEqual([item.id for item in list_episodes(episode_dir)], ["fixture-episode-write"])
 
     def test_written_timestamps_use_zulu(self) -> None:
         root = Path(tempfile.mkdtemp())

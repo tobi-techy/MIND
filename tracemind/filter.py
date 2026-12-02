@@ -12,14 +12,23 @@ from typing import Any, Sequence
 from tracemind.time import as_utc, parse_utc
 
 
-def point_in_time_filter(items: Sequence[Any], decision_time: datetime | str) -> list[Any]:
+def exclusion_reason(item: Any, decision_time: datetime | str) -> str | None:
+    """Why this item cannot be used at decision_time, or None if it can.
+
+    Missing outcome_known_time is excluded. A time after decision_time is excluded.
+    An equal time stays. That matches the hard filter: exclude after, not a stricter before.
+    """
+    known = _outcome_known_time(item)
+    if known is None:
+        return "missing outcome_known_time"
     decision_at = parse_utc(decision_time) if isinstance(decision_time, str) else as_utc(decision_time)
-    kept: list[Any] = []
-    for item in items:
-        known = _outcome_known_time(item)
-        if known is not None and known <= decision_at:
-            kept.append(item)
-    return kept
+    if known > decision_at:
+        return "outcome_known_time after decision_time"
+    return None
+
+
+def point_in_time_filter(items: Sequence[Any], decision_time: datetime | str) -> list[Any]:
+    return [item for item in items if exclusion_reason(item, decision_time) is None]
 
 
 def _outcome_known_time(item: Any) -> datetime | None:

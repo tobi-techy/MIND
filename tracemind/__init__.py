@@ -15,8 +15,12 @@ from tracemind.models import (
     Episode,
     Fact,
     MemoryFact,
+    RetrievalLog,
+    RetrievalResult,
     Skill,
 )
+from tracemind.retrieve import retrieve
+from tracemind.skills import SkillLoadError, load_skill
 from tracemind.store import (
     EpisodeExistsError,
     list_episodes,
@@ -36,12 +40,17 @@ __all__ = [
     "EpisodeExistsError",
     "Fact",
     "MemoryFact",
+    "RetrievalLog",
+    "RetrievalResult",
     "Skill",
+    "SkillLoadError",
     "decide",
     "label_outcome",
     "list_episodes",
+    "load_skill",
     "point_in_time_filter",
     "read_context",
     "read_episode",
+    "retrieve",
     "write_episode",
 ]

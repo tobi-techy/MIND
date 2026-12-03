@@ -188,7 +188,7 @@ prior.record("skip", instrument=token, facts=facts, recall=mem,
 
 ## Quickstart
 
-Needs Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4.
+Needs Python 3.11 or newer. `pip install -e .` installs pydantic 2.14.4, fastapi 0.165.0, and uvicorn 0.55.0, pinned from PyPI on 3 Dec 2026.
 
 ```bash
 git clone https://github.com/tobi-techy/MIND.git
@@ -263,6 +263,8 @@ python -m prior.cli leak-test
 ```
 
 - After `pip install -e .`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.
+- `prior checkbacks run --db ./prior.db` reads due check-backs and appends outcome versions. It needs `COINGECKO_API_KEY`. CoinGecko onchain price is a live pool price, not a historical candle, and the command does not invent one. `known_at` is the time the read returns.
+- `python -m prior.api --db ./prior.db` serves the same SQLite file. Reads take `as_of` and go through `visible_at`. Lists return `{items, next_cursor}`. Keys use `pr_live_` and `pr_test_`. Only the hash is stored. Postgres waits. There is no second database.
 - Add `--json` to any command for scripts.
 - `leak-test` runs the time-honesty checks against the Cases in your database and exits non-zero on failure. An empty database doesn't count as a pass.
 
@@ -400,8 +402,8 @@ tracemind/     legacy, frozen
 ## Tests
 
 ```bash
-pip install pytest
-python -m pytest -q
+python -m unittest discover -s tests -q
+python -m unittest discover -s prior -q
 ```
 
 What the important ones prove:

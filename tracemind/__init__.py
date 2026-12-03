@@ -2,6 +2,8 @@
 
 Import this into an agent. `decide(context, memories)` is the decision.
 Baseline is that call with `memories=[]`.
+
+This package is frozen. New work goes in `prior`.
 """
 
 from tracemind.decision import THIN_LIQUIDITY_USD, TOO_NEW_HOURS, decide

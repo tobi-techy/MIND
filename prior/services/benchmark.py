@@ -1,0 +1,113 @@
+"""Attribution versus a benchmark the runner measured. Not a caller-supplied number."""
+
+from __future__ import annotations
+
+from prior.core.models import Attribution, Case, CheckBack
+
+SOL_MINT = "So11111111111111111111111111111111111111112"
+_SHORT = frozenset({"sell", "open_short", "close"})
+
+
+def spot_benchmark_return(entry_sol: float, exit_sol: float) -> float:
+    if entry_sol <= 0 or exit_sol < 0:
+        raise ValueError("SOL prices must be positive to compute a window return")
+    return (exit_sol - entry_sol) / entry_sol * 100.0
+
+
+def prediction_benchmark_return(implied: float, resolution: str) -> float:
+    """Return of holding the side the market priced as more likely, at that price."""
+
+    if not 0 < implied < 1:
+        raise ValueError("implied probability must be between 0 and 1")
+    if resolution not in {"yes", "no"}:
+        raise ValueError("resolution must be yes or no")
+    if implied >= 0.5:
+        entry = implied
+        payoff = 1.0 if resolution == "yes" else 0.0
+    else:
+        entry = 1.0 - implied
+        payoff = 1.0 if resolution == "no" else 0.0
+    return (payoff - entry) / entry * 100.0
+
+
+def attribute(
+    case: Case,
+    primary: CheckBack | None,
+    *,
+    entry_price: float | None,
+    exit_price: float | None,
+    sol_exit: float | None,
+    resolution: str | None,
+) -> Attribution:
+    benchmark_name: str | None = None
+    benchmark_return: float | None = None
+    if case.kind == "spot":
+        benchmark_name = "SOL"
+        raw_entry = case.snapshot.facts.get("sol_price_usd")
+        if isinstance(raw_entry, (int, float)) and not isinstance(raw_entry, bool) and sol_exit is not None:
+            benchmark_return = spot_benchmark_return(float(raw_entry), sol_exit)
+    elif case.kind == "prediction" and resolution is not None:
+        benchmark_name = "implied_probability"
+        implied = _implied(case)
+        if implied is not None:
+            benchmark_return = prediction_benchmark_return(implied, resolution)
+
+    decision_return = _decision_return(case, entry_price, exit_price, resolution)
+    pnl_pct = None if case.action == "skip" else decision_return
+    excess = None
+    if benchmark_return is not None:
+        held = 0.0 if case.action == "skip" or pnl_pct is None else pnl_pct
+        excess = held - benchmark_return
+    quality = None if excess is None else max(-1.0, min(1.0, excess / 100.0))
+    return Attribution(
+        benchmark=benchmark_name,
+        benchmark_return_pct=benchmark_return,
+        excess_return_pct=excess,
+        execution_cost_pct=_execution_cost(case),
+        decision_return_pct=decision_return,
+        intent_met=None,
+        luck_flag="unclear",
+        decision_quality=quality,
+    )
+
+
+def _implied(case: Case) -> float | None:
+    if case.size is not None and case.size.probability is not None:
+        return case.size.probability
+    raw = case.snapshot.facts.get("implied_probability")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    return None
+
+
+def _decision_return(
+    case: Case,
+    entry: float | None,
+    exit_price: float | None,
+    resolution: str | None,
+) -> float | None:
+    if case.kind == "prediction":
+        implied = _implied(case)
+        if implied is None or resolution is None:
+            return None
+        side_yes = case.action != "bet_no"
+        payoff = 1.0 if (resolution == "yes") == side_yes else 0.0
+        price = implied if side_yes else 1.0 - implied
+        if price <= 0:
+            return None
+        return (payoff - price) / price * 100.0
+    if entry is None or exit_price is None or entry <= 0:
+        return None
+    raw = (exit_price - entry) / entry * 100.0
+    if case.action in _SHORT:
+        return -raw
+    return raw
+
+
+def _execution_cost(case: Case) -> float | None:
+    execution = case.execution
+    if execution is None or execution.quote_price is None or execution.fill_price is None:
+        return None
+    if execution.quote_price == 0:
+        return None
+    return (execution.fill_price - execution.quote_price) / execution.quote_price * 100.0

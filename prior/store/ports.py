@@ -1,0 +1,65 @@
+"""Case store port. SQLite implements it. Postgres does not, yet."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Protocol
+
+from prior.core.models import (
+    ApiKey,
+    Case,
+    CheckBack,
+    CheckBackReading,
+    EvalSummary,
+    Execution,
+    Outcome,
+    RuleChange,
+    RuleVersion,
+)
+
+
+class CaseStore(Protocol):
+    def decision_record(self, case_id: str) -> Case: ...
+
+    def record_outcome(self, outcome: Outcome) -> Outcome: ...
+
+    def record_rule(self, version: RuleVersion) -> RuleVersion: ...
+
+    def record_rule_change(self, change: RuleChange) -> RuleChange: ...
+
+    def record_execution(self, execution: Execution) -> Execution: ...
+
+    def cases(self, as_of: datetime) -> tuple[Case, ...]: ...
+
+    def rule_versions(self, as_of: datetime) -> tuple[RuleVersion, ...]: ...
+
+    def due_checkbacks(self, now: datetime) -> tuple[CheckBack, ...]: ...
+
+    def case_checkbacks(self, case_id: str) -> tuple[CheckBack, ...]: ...
+
+    def checkback_readings(self, checkback_id: str) -> tuple[CheckBackReading, ...]: ...
+
+    def append_checkback_reading(self, reading: CheckBackReading) -> None: ...
+
+    def latest_outcome(self, case_id: str) -> Outcome | None: ...
+
+    def issue_key(
+        self,
+        *,
+        name: str,
+        env: str,
+        scopes: tuple[str, ...],
+        agent_id: str,
+        synthetic: bool,
+        now: datetime,
+    ) -> tuple[ApiKey, str]: ...
+
+    def authenticate(self, token: str) -> ApiKey | None: ...
+
+    def revoke_key(self, key_id: str, at: datetime) -> ApiKey: ...
+
+    def list_keys(self, as_of: datetime) -> tuple[ApiKey, ...]: ...
+
+    def save_eval(self, report: EvalSummary) -> EvalSummary: ...
+
+    def latest_eval(self, as_of: datetime) -> EvalSummary | None: ...

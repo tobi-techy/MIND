@@ -7,7 +7,11 @@ name = "tracemind"
 version = "0.1.0"
 description = "Point-in-time episode traces and a deterministic checklist for trading agents."
 requires-python = ">=3.11"
-dependencies = ["pydantic==2.14.4"]
+dependencies = [
+    "pydantic==2.14.4",
+    "fastapi==0.165.0",
+    "uvicorn==0.55.0",
+]
 readme = "README.md"
 
 [project.scripts]
@@ -15,4 +19,4 @@ tracemind = "tracemind.__main__:main"
 prior = "prior.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["tracemind*", "prior*"]
+include = ["tracemind*", "prior*", "console*"]

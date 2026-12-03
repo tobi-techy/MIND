@@ -1,0 +1,20 @@
+---
+title: "Ask Prior and Playground"
+description: "Ask Prior questions about your agent in plain words with ⌘J, or try a recall with your own facts in the Playground."
+icon: "message-square"
+---
+<Info>
+The console is designed and being wired to the store. These pages describe the screens as designed, so the steps may shift slightly before launch.
+</Info>
+
+## Ask Prior (⌘J)
+
+Press ⌘J anywhere to open a side chat. Ask things like "why did we skip MOODENG?" or "which rule missed the most runners this week?". Answers link to the cases and rules they used.
+
+## Playground
+
+Paste facts as JSON, pick an As of time and a subject, and click **Recall**. You see exactly what your agent would get: the hint, the matching rules and what was ignored. It's the same as:
+
+```bash
+python -m prior.cli recall --facts facts.json --as-of 2026-12-01T09:00:00Z
+```

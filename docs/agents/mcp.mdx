@@ -1,0 +1,21 @@
+---
+title: "Prior MCP server"
+description: "The planned MCP server exposes prior_recall and prior_record_case as tools for Claude, Cursor, Codex and any MCP client."
+icon: "plug"
+tag: "Planned"
+---
+
+<Warning>
+The Prior MCP server isn't built yet. This page describes the plan so you know what's coming.
+</Warning>
+
+**In short:** an agent that speaks MCP gets two tools and can use Prior without any SDK code.
+
+| Tool | Does |
+|---|---|
+| `prior_recall` | Same as `prior.recall`: facts in, hint and rules out, as of now |
+| `prior_record_case` | Same as `prior.record`: saves a decision as a Case |
+
+It will use the same API keys and scopes as the hosted API: `recall` and `record`.
+
+Until then, use the Python SDK, or the [docs MCP](/agents/llms) so your agent can at least search these docs.

@@ -1,0 +1,21 @@
+---
+title: "Replay a case"
+description: "Every case has a replay audit card that proves the decision used only memory known at the time, and names anything that wasn't."
+icon: "shield-check"
+---
+<Info>
+The console is designed and being wired to the store. These pages describe the screens as designed, so the steps may shift slightly before launch.
+</Info>
+
+**In short:** open a case and look at the Replay audit card. Green means the decision was honest.
+
+<Steps>
+  <Step title="Open a case">From **Cases**, click any row.</Step>
+  <Step title="Read the card">It says, for example, "Replay matched. Saw nothing after 2 Dec 11:31:04 WAT." Below that: objects touched, the newest thing it touched (`max_known_at`), violations, and how many later items were hidden.</Step>
+  <Step title="Run it again">Click **Run replay again**. Same inputs, same answer, every time.</Step>
+  <Step title="Copy the command">The card shows `prior replay case_8f3a21 --audit` with a Copy button, so you can prove it from your own shell.</Step>
+</Steps>
+
+If the audit fails, the card turns red and lists each object that came from after the decision. That's a bug to fix before you trust any result built on that case.
+
+Learn what the audit checks in [Replay and the lookahead audit](/concepts/replay).

@@ -1,0 +1,30 @@
+---
+title: "Evals"
+description: "A walk-forward eval runs the same decision function with no memory, with Prior, and with shuffled memory, so you can see whether memory actually helps."
+icon: "flask-conical"
+tag: "In review"
+---
+
+<Warning>
+The walk-forward eval is in review (PR #10).
+</Warning>
+
+**In short:** an eval answers "does memory help?" with your own past cases, without peeking at the future.
+
+## The arms
+
+One decision function. The arms differ only in what memory they can see.
+
+| Arm | Sees |
+|---|---|
+| `no_memory` | Nothing. A fixed checklist only: mint and freeze authority, thin liquidity, token age |
+| `prior` | Rule versions and settled outcomes known before each decision |
+| `shuffled` | The same amount of memory, scrambled. If this does as well as `prior`, memory isn't the reason |
+
+## Walk-forward
+
+The eval steps through a frozen list of cases in time order. At each case it only uses memory known before that case's `decided_at`. Nothing learned later can leak back.
+
+## Reading the report
+
+The report lists every decision where the arms disagree, with the real outcome beside it: scams avoided, runners missed, and PnL against the benchmark. It doesn't pick a winner for you.

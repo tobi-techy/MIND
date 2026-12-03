@@ -1,0 +1,67 @@
+---
+title: "Prior"
+sidebarTitle: "Home"
+description: "Memory for trading agents. Your agent remembers every call, finds out how it went, and learns before the next one."
+mode: "wide"
+---
+
+<img src="/images/hero-dusk.jpg" alt="Prior. Memory for trading agents." className="rounded-lg" />
+
+## Memory that only knows what it knew
+
+Prior is a memory layer your trading agent calls before and after every decision. It records the call, checks back later to see how it went, turns repeated mistakes into rules, and hands those rules back next time. It never shows your agent anything it couldn't have known at that moment.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="play" href="/get-started/quickstart">
+    Record, recall and replay your first decision in five minutes.
+  </Card>
+  <Card title="Set up with your coding agent" icon="bot" href="/get-started/coding-agents">
+    Paste one prompt into Claude Code, Cursor or Codex and it wires Prior in.
+  </Card>
+</CardGroup>
+
+## Choose how you use Prior
+
+<CardGroup cols={3}>
+  <Card title="Python SDK" img="/images/record.jpg" href="/reference/sdk">
+    Two calls in your trading loop: `recall` before, `record` after.
+  </Card>
+  <Card title="Console" img="/images/console.jpg" href="/console/tour">
+    See every case, rule and check-back. Rewind to any moment.
+  </Card>
+  <Card title="Agents and MCP" img="/images/recall.jpg" href="/agents/overview">
+    Docs your agent can read, a setup prompt and an MCP server.
+  </Card>
+</CardGroup>
+
+## The loop
+
+<Steps>
+  <Step title="Record">
+    Every buy, sell, bet **or skip** becomes a Case: what the agent saw, what it did and why.
+  </Step>
+  <Step title="Check back">
+    Later, Prior looks again and settles the Case: win, loss, dump avoided, runner missed.
+  </Step>
+  <Step title="Learn">
+    Patterns across settled Cases become proposed Rules and Playbooks. You approve them.
+  </Step>
+  <Step title="Recall">
+    Before the next call, the agent asks what it knows as of now and gets a hint: `skip` or `proceed`.
+  </Step>
+</Steps>
+
+## Explore
+
+<CardGroup cols={3}>
+  <Card title="As of: two clocks" icon="clock" href="/concepts/as-of">Why nothing from the future can leak in.</Card>
+  <Card title="Replay audit" icon="shield-check" href="/concepts/replay">Prove what a decision knew.</Card>
+  <Card title="Check-backs" icon="timer" href="/concepts/check-backs">How outcomes get settled.</Card>
+  <Card title="How rules are learned" icon="git-branch" href="/concepts/learning">Evidence, review and the kill switch.</Card>
+  <Card title="Evals" icon="flask-conical" href="/concepts/evals">Does memory actually help?</Card>
+  <Card title="CLI" icon="terminal" href="/reference/cli">Read cases and run audits from your shell.</Card>
+</CardGroup>
+
+<Note>
+Prior advises. It never signs a transaction, holds a key or places a trade. Your agent stays in control.
+</Note>

@@ -1,0 +1,35 @@
+---
+title: "Memory"
+description: "Browse every rule and playbook, see the evidence and version history, view the memory graph, and pause or revoke anything."
+icon: "brain"
+---
+<Info>
+The console is designed and being wired to the store. These pages describe the screens as designed, so the steps may shift slightly before launch.
+</Info>
+
+**In short:** Memory is the agent's notebook. Every rule, why it exists, and its history.
+
+## The list
+
+Each row shows the rule's handle (`R-14`), its sentence, scope (agent or one subject), status and how often it fired. Click one to open it.
+
+## A rule
+
+| Part | What you see |
+|---|---|
+| Sentence and condition | Plain words, and the exact JSON condition |
+| Evidence | The cases behind it, with outcomes |
+| Stats | How many cases, edge against the benchmark, confidence range |
+| Versions | A timeline of every version, with dates. Rewind with As of to see older ones |
+| Kill switch | The line it gets paused at if it stops paying off |
+
+## Pause or revoke
+
+- **Pause** stops a rule being used. You can resume it later.
+- **Revoke** turns it off for good.
+
+Both write a new version. Old decisions still replay with the rule as it was.
+
+## The graph
+
+Switch to **Graph** to see rules, playbooks and the cases behind them as connected nodes. Click a node to open it.

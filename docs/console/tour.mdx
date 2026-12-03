@@ -1,0 +1,63 @@
+---
+title: "Console tour"
+description: "The Prior console shows every case, rule and check-back for an agent, and can rewind to any past moment with the As of control."
+icon: "layout-dashboard"
+---
+<Info>
+The console is designed and being wired to the store. These pages describe the screens as designed, so the steps may shift slightly before launch.
+</Info>
+
+**In short:** the console is where you watch your agent learn, check its work and approve rules.
+
+<img src="/images/console.jpg" alt="" className="rounded-lg" />
+
+## The top bar
+
+| Control | What it does |
+|---|---|
+| **Agent switcher** | Pick which agent you're looking at. Each agent has its own memory and keys |
+| **Test / Live** | Switch between test and live data. They never mix |
+| **As of** | Rewind the whole console to a past moment. Defaults to **Now** |
+| **Subject** | Show one wallet or user, or all of them |
+| **Search** (⌘K) | Jump to a token, a case ID or a rule handle like `R-14` |
+
+## As of: rewind everything
+
+Pick **Yesterday 09:00** or any custom time. Every screen now shows only what was known then: later cases disappear, outcomes go back to pending, and rules show the version that was current then. A hatched strip under the top bar tells you how many later items are hidden. Click **Back to now** to return.
+
+This is the same `as_of` you pass in code. See [Two clocks and as-of](/concepts/as-of).
+
+## The screens
+
+| Screen | Use it to |
+|---|---|
+| [Overview](/console/tour#overview) | See how the agent is doing and what needs you |
+| [Cases](/console/cases) | Find and read any decision |
+| [Memory](/console/memory) | Browse rules and playbooks, and pause or revoke them |
+| [Check-backs](/console/check-backs) | See what's due, settled or failed |
+| [Evals](/console/evals) | Compare memory against no memory |
+| [Playground](/console/ask-and-playground) | Try a recall with your own facts |
+| [API keys](/console/agents-and-keys) | Create and revoke keys |
+
+## Overview
+
+The Overview leads with one sentence about the agent, then one chart and the top review items. Pink means **needs review**. Click any item to open it in the side panel.
+
+## Colours mean one thing each
+
+| Colour | Means |
+|---|---|
+| Green | Win, or live |
+| Red | Loss |
+| Pink | Needs review |
+| Blue | Checking back |
+| Amber | Paused, or an incident |
+
+## Keyboard
+
+| Keys | Action |
+|---|---|
+| ⌘K | Search |
+| ⌘J | Ask Prior |
+| J / K | Next or previous row in the side panel |
+| Esc | Close the side panel |

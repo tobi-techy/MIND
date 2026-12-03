@@ -12,6 +12,7 @@ readme = "README.md"
 
 [project.scripts]
 tracemind = "tracemind.__main__:main"
+prior = "prior.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["tracemind*"]
+include = ["tracemind*", "prior*"]

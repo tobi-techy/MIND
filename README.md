@@ -10,7 +10,7 @@ A fact with no `as_of` is absent. It is not treated as current.
 
 ## Install
 
-Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4, checked on PyPI on 2 Dec 2026 (released 19 Nov 2026). The build backend is setuptools 84.2.1, the current PyPI release the same day. No other libraries.
+Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4, checked on PyPI on 3 Dec 2026 (released 19 Nov 2026). The build backend is setuptools 84.2.1, still the current PyPI release that day. No other libraries.
 
 ```bash
 python -m venv .venv
@@ -104,6 +104,18 @@ tracemind read episodes <id>
 Fixtures live in `tests/fixtures/`. They are marked `synthetic=True` and `mint` is `"fixture"`. They are not a cohort. `write_episode` refuses them unless `allow_synthetic=True`.
 
 Real episodes are written only from a CoinGecko pull and Solana RPC chain events. This tree does not contain any. A screen that shows CoinGecko numbers must say "Data by Coingecko API".
+
+## Prior
+
+`Prior.local(path)` records a case, recalls only what was knowable at a cutoff, and replays the decision with a lookahead audit. It advises. It does not decide, and it does not place trades.
+
+```python
+from prior import Prior
+
+prior = Prior.local("./prior.db")
+```
+
+`python examples/prior_local.py` records a synthetic case, recalls it, seeds a rule whose `known_at` is after the decision, and exits only if that replay audit fails. `python -m prior replay CASE --audit --db ./prior.db` prints an audit and exits non-zero when it fails.
 
 ## Tests
 

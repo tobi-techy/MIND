@@ -1,12 +1,12 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "almond",
+  "theme": "mint",
   "name": "Prior",
   "description": "Memory for trading agents. Record every call, check back on how it went, learn rules, and recall them as of the moment you decide.",
   "colors": {
-    "primary": "#111111",
-    "light": "#F2EFE6",
-    "dark": "#111111"
+    "primary": "#0A0A0A",
+    "light": "#FAFAFA",
+    "dark": "#0A0A0A"
   },
   "favicon": "/logo/favicon.png",
   "logo": {
@@ -18,10 +18,14 @@
     "family": "Inter"
   },
   "appearance": {
-    "default": "light"
+    "default": "system",
+    "strict": false
   },
   "background": {
-    "decoration": "grid"
+    "color": {
+      "light": "#FFFFFF",
+      "dark": "#0B0B0C"
+    }
   },
   "icons": {
     "library": "lucide"
@@ -39,24 +43,36 @@
   "navbar": {
     "links": [
       {
+        "label": "GitHub",
+        "href": "https://github.com/tobi-techy/PRIOR"
+      },
+      {
         "label": "Spec",
         "href": "https://github.com/tobi-techy/PRIOR/blob/main/docs/PRIOR-TECHNICAL-SPEC.md"
       }
     ],
     "primary": {
-      "type": "github",
-      "href": "https://github.com/tobi-techy/PRIOR"
+      "type": "button",
+      "label": "Console",
+      "href": "https://hark.com/site/090e4790-b59e-485c-a0d6-687111565d73?hark_region=eu"
     }
   },
   "navigation": {
     "tabs": [
       {
-        "tab": "Docs",
+        "tab": "Overview",
+        "icon": "house",
+        "pages": [
+          "index"
+        ]
+      },
+      {
+        "tab": "Developer platform",
+        "icon": "code",
         "groups": [
           {
             "group": "Get started",
             "pages": [
-              "index",
               "get-started/what-is-prior",
               "get-started/quickstart",
               "get-started/coding-agents",
@@ -87,6 +103,17 @@
             ]
           },
           {
+            "group": "Reference",
+            "pages": [
+              "reference/sdk",
+              "reference/cli",
+              "reference/data-model",
+              "reference/conditions",
+              "reference/errors",
+              "reference/api"
+            ]
+          },
+          {
             "group": "More",
             "pages": [
               "safety",
@@ -98,6 +125,7 @@
       },
       {
         "tab": "Console",
+        "icon": "layout-dashboard",
         "groups": [
           {
             "group": "Using the console",
@@ -117,6 +145,7 @@
       },
       {
         "tab": "Agents and MCP",
+        "icon": "puzzle",
         "groups": [
           {
             "group": "For AI agents",
@@ -129,22 +158,6 @@
             ]
           }
         ]
-      },
-      {
-        "tab": "Reference",
-        "groups": [
-          {
-            "group": "Reference",
-            "pages": [
-              "reference/sdk",
-              "reference/cli",
-              "reference/data-model",
-              "reference/conditions",
-              "reference/errors",
-              "reference/api"
-            ]
-          }
-        ]
       }
     ]
   },
@@ -153,5 +166,17 @@
       "github": "https://github.com/tobi-techy/PRIOR",
       "x-twitter": "https://x.com/Tobi_Builder"
     }
+  },
+  "styling": {
+    "codeblocks": {
+      "theme": {
+        "light": "github-light-default",
+        "dark": "github-dark-default"
+      }
+    }
+  },
+  "banner": {
+    "content": "Prior is in preview. Local mode works today; the hosted API and console are in preview. [See what is built](/status).",
+    "dismissible": true
   }
 }

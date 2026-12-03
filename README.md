@@ -123,6 +123,7 @@ Every read goes through **one gate**, `visible_at(T)`. It only returns things wi
 **Why it matters.** Say the agent bought $WIF at 14:00 and it dumped at 18:00. A rule learned from that dump has `known_at = 18:00` or later. If you replay a 15:00 decision, that rule simply isn't there, because it couldn't have been.
 
 That gives you **deterministic replay**:
+Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4, checked on PyPI on 3 Dec 2026 (released 19 Nov 2026). The build backend is setuptools 84.2.1, still the current PyPI release that day. No other libraries.
 
 ```bash
 prior replay case_8f2c --audit
@@ -397,6 +398,18 @@ tracemind/     legacy, frozen
 ```
 
 ---
+
+## Prior
+
+`Prior.local(path)` records a case, recalls only what was knowable at a cutoff, and replays the decision with a lookahead audit. It advises. It does not decide, and it does not place trades.
+
+```python
+from prior import Prior
+
+prior = Prior.local("./prior.db")
+```
+
+`python examples/prior_local.py` records a synthetic case, recalls it, seeds a rule whose `known_at` is after the decision, and exits only if that replay audit fails. `python -m prior replay CASE --audit --db ./prior.db` prints an audit and exits non-zero when it fails.
 
 ## Tests
 

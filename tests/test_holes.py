@@ -32,6 +32,21 @@ class HoleTests(unittest.TestCase):
         self.assertTrue(promotable(result.proposed[0].condition, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, WHEN))
         self._too_cautious_proposes(store)
+
+    def test_resolved_market_with_negative_excess_is_eligible(self) -> None:
+        eight = self._resolved("resolved_no", 8)
+        proposed = consolidate(eight, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected")
+        self.assertEqual(len(proposed.proposed), 1)
+        self.assertNotEqual(proposed.proposed[0].status, "current")
+        seven = self._resolved("resolved_no", 7)
+        self.assertEqual(
+            consolidate(seven, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected").proposed,
+            (),
+        )
+        yes = self._resolved("resolved_yes", 8)
+        yes_result = consolidate(yes, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected")
+        self.assertEqual(len(yes_result.proposed), 1)
+        self.assertTrue(all(getattr(case.outcome, "label", None) == "resolved_yes" for case in yes_result.considered))
         self.assertFalse(
             consolidate(
                 self._positive_only(),
@@ -201,6 +216,34 @@ class _StoreMixin:
         self.addCleanup(directory.cleanup)
         store = Store(Path(directory.name) / "prior.db")
         self.addCleanup(store.close)
+        return store
+
+    def _resolved(self, label: str, count: int) -> Store:
+        store = self._store()
+        for index in range(count):
+            item = case(
+                f"{label}_{index}",
+                WHEN + timedelta(days=index),
+                facts={"implied_probability": 0.7, "price_usd": 0.7},
+            ).model_copy(update={"kind": "prediction", "action": "bet_yes"})
+            store.record_case(item)
+            store.record_outcome(
+                Outcome(
+                    case_id=item.id,
+                    version=1,
+                    settled_at=WHEN + timedelta(days=index, hours=25),
+                    label=label,
+                    known_at=WHEN + timedelta(days=index, hours=25),
+                    attribution=Attribution(
+                        benchmark="implied_probability",
+                        benchmark_return_pct=10,
+                        excess_return_pct=-12,
+                        decision_quality=-0.12,
+                    ),
+                    synthetic=True,
+                    inputs=(item.id,),
+                )
+            )
         return store
 
     def _positive_only(self) -> Store:

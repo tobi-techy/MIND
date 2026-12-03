@@ -58,12 +58,12 @@ def consolidate(
     )
     proposed: list[RuleVersion] = []
     candidates = 0
-    losses = [case for case in considered if _label(case) == "loss" and _excess(case) is not None and _excess(case) < 0]
-    condition = _condition_from(losses)
-    if condition is not None and len(losses) >= min_evidence and promotable(condition, clock):
+    under = [case for case in considered if _excess(case) is not None and _excess(case) < 0]
+    condition = _condition_from(under)
+    if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
         candidates += 1
-        if _passes_fdr(len(losses)):
-            proposed.append(_write(store, losses, condition, clock, agent_id, writer, handle="R-evidence"))
+        if _passes_fdr(len(under)):
+            proposed.append(_write(store, under, condition, clock, agent_id, writer, handle="R-evidence"))
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
             continue

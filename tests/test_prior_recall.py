@@ -6,6 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from prior import Prior
+from prior.core.errors import PriorError
 from prior.core.models import RuleEffect, Snapshot
 from tests.prior_factory import AGENT, case, rule, utc
 
@@ -90,6 +91,16 @@ class RecallTests(unittest.TestCase):
         )
         self.assertEqual(result.decision_hint, "proceed")
         self.assertEqual(len(result.playbooks), 1)
+
+    def test_snapshot_seen_after_cutoff_is_rejected(self) -> None:
+        with self.assertRaises(PriorError) as raised:
+            self.prior.recall(
+                Snapshot(seen_at=T0 + timedelta(days=1), facts={"top10_holders_pct": 90}),
+                T0,
+                agent_id=AGENT,
+            )
+        self.assertEqual(raised.exception.type, "time_order_violation")
+        self.assertEqual(raised.exception.field, "snapshot.seen_at")
 
     def test_future_rule_is_not_recalled(self) -> None:
         self.prior.record_rule(rule("rv_future", T0 + timedelta(days=5), ("case_ev",), handle="R-9"))

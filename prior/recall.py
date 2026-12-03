@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from prior.core.conditions import matches
+from prior.core.errors import PriorError
 from prior.core.models import RecallResult, RetrievedItem, RuleVersion, Snapshot
 from prior.core.time import VisibleAt, as_utc
 
@@ -20,6 +21,12 @@ def recall(
     trace_id: str | None = None,
 ) -> RecallResult:
     cutoff = as_utc(as_of)
+    if snapshot.seen_at > cutoff:
+        raise PriorError(
+            "time_order_violation",
+            "snapshot.seen_at must be at or before the recall cutoff",
+            field="snapshot.seen_at",
+        )
     if visible.as_of != cutoff:
         raise ValueError("recall must use the visible_at result for the same cutoff")
     rules: list[dict[str, object]] = []

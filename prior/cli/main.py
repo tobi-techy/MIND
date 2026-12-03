@@ -1,0 +1,196 @@
+"""CLI for this slice: cases list, cases show, recall, replay --audit, leak-test."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any
+
+from pydantic import ValidationError
+
+from prior.sdk import Prior
+from prior.sdk.errors import PriorError
+from prior.sdk.models import CasePage, CaseView, LeakTestReport, RecallResult, ReplayAudit
+
+_DEFAULT_BASE = "https://api.prior.dev/v1"
+
+
+def main(argv: list[str] | None = None, *, client: Prior | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        prior = client if client is not None else _client(args)
+    except PriorError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    try:
+        if args.command == "cases" and args.cases_command == "list":
+            page = prior.cases.list(
+                outcome=args.outcome,
+                subject=args.subject,
+                as_of=args.as_of,
+                since=args.since,
+            )
+            _emit(page, json_out=args.json, human=_cases_table)
+            return 0
+        if args.command == "cases" and args.cases_command == "show":
+            view = prior.cases.show(args.case_id, as_of=args.as_of)
+            _emit(view, json_out=args.json, human=_dump)
+            return 0
+        if args.command == "recall":
+            facts = _load_facts(args.facts)
+            result = prior.recall(
+                subject=args.subject,
+                facts=facts,
+                as_of=args.as_of,
+                seen_at=args.seen_at,
+                agent_id=args.agent,
+            )
+            _emit(result, json_out=args.json, human=_recall_lines)
+            return 0
+        if args.command == "replay":
+            audit = prior.replay(args.case_id)
+            _emit(audit, json_out=args.json, human=_audit_lines)
+            failed = not audit.replay_match or bool(audit.violations) or audit.passed is False
+            return 1 if failed else 0
+        if args.command == "leak-test":
+            report = prior.leak_test()
+            _emit(report, json_out=args.json, human=_leak_lines)
+            return 0 if report.passed else 1
+        raise PriorError(f"unknown command: {args.command}")
+    except (PriorError, ValidationError, OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        if client is None:
+            prior.close()
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print JSON for scripts")
+    common.add_argument("--db", default=os.environ.get("PRIOR_DB"), help="SQLite path for local mode")
+    common.add_argument("--api-key", default=os.environ.get("PRIOR_API_KEY"), help="defaults to PRIOR_API_KEY")
+    common.add_argument("--base-url", default=os.environ.get("PRIOR_BASE_URL", _DEFAULT_BASE))
+    common.add_argument("--strict", action="store_true", help="raise on a failed record")
+    common.add_argument("--agent", default=os.environ.get("PRIOR_AGENT_ID"), help="local agent id")
+
+    parser = argparse.ArgumentParser(
+        prog="prior",
+        description="Prior client. Does not place trades. Local mode calls the store; it does not open one.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    cases = sub.add_parser("cases", help="list or show cases")
+    cases_sub = cases.add_subparsers(dest="cases_command", required=True)
+    listed = cases_sub.add_parser("list", parents=[common], help="list cases")
+    listed.add_argument("--outcome")
+    listed.add_argument("--since", help="7d, 24h, 30m, or an ISO-8601 cutoff")
+    listed.add_argument("--subject")
+    listed.add_argument("--as-of", help="ISO-8601 cutoff, or a UTC date")
+
+    show = cases_sub.add_parser("show", parents=[common], help="show one case")
+    show.add_argument("case_id")
+    show.add_argument("--as-of")
+
+    recall = sub.add_parser("recall", parents=[common], help="recall as of a cutoff")
+    recall.add_argument("--facts", required=True, help="JSON object of snapshot facts")
+    recall.add_argument("--subject")
+    recall.add_argument("--as-of")
+    recall.add_argument("--seen-at")
+
+    replay = sub.add_parser("replay", parents=[common], help="lookahead audit of one case")
+    replay.add_argument("case_id")
+    replay.add_argument("--audit", action="store_true", required=True, help="required; this slice only runs the audit")
+
+    sub.add_parser("leak-test", parents=[common], help="run the store time-honesty suite")
+    return parser
+
+
+def _client(args: argparse.Namespace) -> Prior:
+    if args.db:
+        return Prior.local(
+            args.db,
+            strict=args.strict,
+            retry_interval_s=None,
+            agent_id=args.agent,
+        )
+    if args.api_key:
+        return Prior(api_key=args.api_key, base_url=args.base_url, strict=args.strict, retry_interval_s=None)
+    raise PriorError("set PRIOR_API_KEY or pass --db; this command does not open a store by itself")
+
+
+def _load_facts(path: str) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as handle:
+        loaded = json.load(handle)
+    if not isinstance(loaded, dict):
+        raise PriorError("facts file must be a JSON object")
+    return loaded
+
+
+def _emit(model: Any, *, json_out: bool, human: Any) -> None:
+    if json_out:
+        print(json.dumps(model.model_dump(mode="json"), indent=2, sort_keys=True))
+        return
+    human(model)
+
+
+def _cases_table(page: CasePage) -> None:
+    if not page.cases:
+        print("no cases")
+        return
+    for case in page.cases:
+        decided = case.decided_at.isoformat().replace("+00:00", "Z") if case.decided_at else "-"
+        print(
+            "\t".join(
+                [
+                    case.id,
+                    case.action or "-",
+                    case.symbol or "-",
+                    decided,
+                    case.outcome_label or "-",
+                ]
+            )
+        )
+    if page.next_cursor:
+        print(f"next_cursor\t{page.next_cursor}")
+
+
+def _dump(view: CaseView) -> None:
+    print(json.dumps(view.model_dump(mode="json"), indent=2, sort_keys=True))
+
+
+def _recall_lines(result: RecallResult) -> None:
+    hint = result.decision_hint if result.decision_hint is not None else "-"
+    print(f"trace_id\t{result.trace_id}")
+    print(f"decision_hint\t{hint}")
+    print(f"degraded\t{str(result.degraded).lower()}")
+    if result.reason:
+        print(f"reason\t{result.reason}")
+    for rule in result.rules:
+        print(f"rule\t{rule.handle}\t{rule.text or ''}")
+    for case in result.similar_cases:
+        print(f"case\t{case.id}\t{case.label or '-'}")
+
+
+def _audit_lines(audit: ReplayAudit) -> None:
+    print(f"replay_match\t{str(audit.replay_match).lower()}")
+    print(f"cutoff\t{audit.cutoff.isoformat().replace('+00:00', 'Z')}")
+    known = audit.max_known_at.isoformat().replace("+00:00", "Z") if audit.max_known_at else "-"
+    print(f"max_known_at\t{known}")
+    print(f"violations\t{len(audit.violations)}")
+    for item in audit.violations:
+        print(f"violation\t{json.dumps(item, sort_keys=True)}")
+
+
+def _leak_lines(report: LeakTestReport) -> None:
+    print(f"passed\t{str(report.passed).lower()}")
+    print(f"cutoffs_checked\t{report.cutoffs_checked}")
+    print(f"violations\t{len(report.violations)}")
+    for item in report.violations:
+        as_of = item.as_of.isoformat().replace("+00:00", "Z")
+        print(f"violation\t{as_of}\t{item.kind}\t{item.object_id}\t{item.detail}")
+
+

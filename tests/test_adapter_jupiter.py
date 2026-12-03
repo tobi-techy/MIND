@@ -1,6 +1,7 @@
 import socket
 import unittest
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from prior.adapters.custom import ExecutionRecord
@@ -108,6 +109,112 @@ class JupiterWrapTests(unittest.TestCase):
             }
         )
         self.assertEqual(result["slippage_pct"], 10.0)
+
+    def test_quote_and_fill_usd_become_entry_prices(self) -> None:
+        result = extract_jupiter(
+            {
+                "quote": {
+                    "inAmount": "1000000000",
+                    "outAmount": "4000000",
+                    "inUsdValue": 8.2,
+                    "outUsdValue": 8.0,
+                    "swapUsdValue": 8.0,
+                    "feeBps": 2,
+                    "outputDecimals": 6,
+                    "swapMode": "ExactIn",
+                },
+                "execute": {
+                    "status": "Success",
+                    "signature": "sig",
+                    "code": 0,
+                    "totalInputAmount": "1000000000",
+                    "totalOutputAmount": "3900000",
+                },
+            }
+        )
+        self.assertEqual(result["quote_price"], 2.0)
+        self.assertAlmostEqual(result["fill_price"], 8.2 / 3.9)
+        self.assertAlmostEqual(result["qty"], 3.9)
+        self.assertAlmostEqual(result["fees_usd"], 8.0 * 2 / 10000)
+        self.assertEqual(result["slippage_pct"], 2.5)
+
+    def test_usd_without_decimals_does_not_invent_a_price(self) -> None:
+        result = extract_jupiter(
+            {
+                "quote": {
+                    "inAmount": "1000",
+                    "outAmount": "4000",
+                    "outUsdValue": 8.0,
+                    "inUsdValue": 8.2,
+                },
+                "execute": {
+                    "status": "Success",
+                    "signature": "sig",
+                    "totalOutputAmount": "3900",
+                    "totalInputAmount": "1000",
+                },
+            }
+        )
+        self.assertNotIn("quote_price", result)
+        self.assertNotIn("fill_price", result)
+        self.assertNotIn("fees_usd", result)
+
+    def test_quote_only_does_not_copy_the_quote_into_the_fill(self) -> None:
+        result = extract_jupiter(
+            {
+                "inAmount": "1000000000",
+                "outAmount": "4000000",
+                "outUsdValue": 8.0,
+                "outputDecimals": 6,
+            }
+        )
+        self.assertEqual(result["quote_price"], 2.0)
+        self.assertNotIn("fill_price", result)
+
+    def test_explicit_price_is_not_replaced(self) -> None:
+        result = extract_jupiter(
+            {
+                "quote_price": 1.5,
+                "quote": {
+                    "outAmount": "4000000",
+                    "outUsdValue": 8.0,
+                    "outputDecimals": 6,
+                },
+            }
+        )
+        self.assertEqual(result["quote_price"], 1.5)
+
+    def test_captured_order_shape_prices_the_output_token(self) -> None:
+        # Captured 2026-12-03 from GET /swap/v2/order with no taker. transaction was null.
+        # outputDecimals is not on the order; the caller supplies it from the price source.
+        captured = {
+            "inAmount": "10000000",
+            "outAmount": "701449",
+            "inUsdValue": 0.7009972310972578,
+            "outUsdValue": 0.7008814066478138,
+            "swapUsdValue": 0.7008814066478138,
+            "feeBps": 2,
+            "priceImpact": -0.016522811261695754,
+            "priceImpactPct": "-0.00016522811261695755",
+            "swapMode": "ExactIn",
+            "transaction": None,
+            "outputDecimals": 6,
+        }
+        result = extract_jupiter(captured)
+        tokens = Decimal("701449") / Decimal(10) ** 6
+        self.assertEqual(result["quote_price"], float(Decimal("0.7008814066478138") / tokens))
+        self.assertNotIn("fill_price", result)
+        self.assertEqual(result["slippage_pct"], 0.016522811261695754)
+        self.assertAlmostEqual(result["fees_usd"], 0.7008814066478138 * 2 / 10000)
+        self.assertNotIn("transaction", result)
+
+    def test_price_impact_percentage_points_are_not_rescaled(self) -> None:
+        points = extract_jupiter({"priceImpact": -0.1})
+        self.assertEqual(points["slippage_pct"], 0.1)
+        small = extract_jupiter({"priceImpact": 0.02})
+        self.assertEqual(small["slippage_pct"], 0.02)
+        absurd = extract_jupiter({"priceImpact": 10001})
+        self.assertNotIn("slippage_pct", absurd)
 
     def test_price_impact_is_scaled_only_inside_the_documented_range(self) -> None:
         in_range = extract_jupiter({"priceImpactPct": "0.02"})

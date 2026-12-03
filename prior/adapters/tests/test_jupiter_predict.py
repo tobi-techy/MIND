@@ -21,6 +21,7 @@ from prior.adapters.jupiter_predict import (
     markets_from_events,
     outcome_for,
     paper_pnl_pct,
+    skip_label,
     parse_market,
     run_cycle,
     select_markets,
@@ -165,6 +166,10 @@ class OutcomeTests(unittest.TestCase):
         self.assertIsNone(paper_pnl_pct("skip", 0.72, "yes"))
         self.assertIsNone(paper_pnl_pct("bet_yes", 0, "yes"))
         self.assertIsNone(paper_pnl_pct("bet_yes", None, "yes"))
+        self.assertEqual(skip_label(-12.0), "runner_missed")
+        self.assertEqual(skip_label(12.0), "dump_avoided")
+        self.assertIsNone(skip_label(0))
+        self.assertIsNone(skip_label(None))
 
     def test_unresolved_and_cancelled_write_nothing(self) -> None:
         fetched = utc(2026, 12, 4, 19, 0, 0)

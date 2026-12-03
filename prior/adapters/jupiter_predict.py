@@ -258,6 +258,15 @@ def brier_score(yes_price_usd: float | None, result: str) -> float | None:
     return (float(yes_price_usd) - actual) ** 2
 
 
+def skip_label(excess: float | None) -> str | None:
+    """Negative excess means the favored side won and the skip held nothing."""
+    if excess is None or excess == 0:
+        return None
+    if excess < 0:
+        return "runner_missed"
+    return "dump_avoided"
+
+
 def attribution_from_yes(case: Case, result: str) -> Attribution:
     """Uses the store branch's benchmark. The implied probability is the stored YES price."""
     from prior.services.benchmark import attribute
@@ -493,6 +502,7 @@ def run_cycle(
         recorded.append(market.market_id)
     outcomes = _pull_resolutions(store, jupiter, decided_at)
     returns = backfill_returns(store, decided_at)
+    labels = label_skips(store, decided_at)
     closes = [market.close_time for market in seen if market.close_time is not None and market.close_time > decided_at]
     soonest = min(closes) if closes else None
     in_window = [
@@ -512,6 +522,8 @@ def run_cycle(
         "return_versions_written": returns["return_versions_written"],
         "returns_missing_no_price": returns["returns_missing_no_price"],
         "excess_return_versions": returns["excess_return_versions"],
+        "skip_labels_written": labels["skip_labels_written"],
+        "skips_left_unlabeled": labels["skips_left_unlabeled"],
         "sol_price_usd": sol_price,
         "sol_price_usd_status": "present" if sol_price is not None else "missing",
         "sol_price_attribution": COINGECKO_ATTRIBUTION if sol_price is not None else None,
@@ -552,9 +564,15 @@ def _pull_resolutions(store: Store, jupiter: JupiterClient, as_of: datetime) -> 
         if outcome is None or market.result not in ("yes", "no"):
             continue
         attribution = attribution_from_yes(case, market.result)
+        label = outcome.label
+        if case.action == "skip":
+            labeled = skip_label(attribution.excess_return_pct)
+            if labeled is not None:
+                label = labeled
         outcome = outcome.model_copy(
             update={
                 "attribution": attribution,
+                "label": label,
                 "pnl_pct": None if case.action == "skip" else attribution.decision_return_pct,
                 "brier": brier_score(yes_price, market.result),
             }
@@ -592,6 +610,37 @@ def _next_outcome(case: Case, fetched: datetime) -> Outcome | None:
         inputs=(),
         synthetic=False,
     )
+
+
+def label_skips(store: Store, now: datetime) -> dict[str, int]:
+    """Append a skip label from the stored excess. Does not touch bets or version 1."""
+    written = 0
+    unlabeled = 0
+    fetched = as_utc(now)
+    for case in store.cases(fetched):
+        if case.action != "skip" or case.instrument.venue != "jupiter_predict":
+            continue
+        if not isinstance(case.outcome, Outcome):
+            continue
+        if case.outcome.label in ("runner_missed", "dump_avoided"):
+            continue
+        excess = None if case.outcome.attribution is None else case.outcome.attribution.excess_return_pct
+        label = skip_label(excess)
+        if label is None:
+            unlabeled += 1
+            continue
+        store.record_outcome(
+            case.outcome.model_copy(
+                update={
+                    "version": case.outcome.version + 1,
+                    "label": label,
+                    "known_at": fetched,
+                    "settled_by": "resolution",
+                }
+            )
+        )
+        written += 1
+    return {"skip_labels_written": written, "skips_left_unlabeled": unlabeled}
 
 
 def backfill_returns(store: Store, now: datetime) -> dict[str, int]:

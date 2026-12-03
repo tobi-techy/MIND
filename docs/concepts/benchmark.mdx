@@ -1,0 +1,32 @@
+---
+title: "Scoring vs a benchmark"
+description: "Prior judges each decision against the market over the same window, so the agent learns from its own choices, not the market's mood."
+icon: "scale"
+tag: "In review"
+---
+
+**In short:** if your trade lost 10% while the whole market lost 20%, you did well. Prior scores it that way.
+
+## Excess return
+
+For each outcome Prior compares the token with a benchmark over the same window:
+
+| Market | Benchmark |
+|---|---|
+| Spot | SOL |
+| Prediction | The market's own price |
+
+`excess_return_pct = token return − benchmark return`
+
+| Token | SOL | Excess | What Prior learns |
+|---|---|---|---|
+| −10% | −20% | +10% | A good call in a bad market |
+| +15% | +25% | −10% | A weak call in a good market |
+
+## Honest probabilities
+
+Prediction bets also get a **Brier score**, which tells you whether the agent's stated probabilities are honest. Lower is better.
+
+## Why it matters
+
+Learning from raw PnL teaches the agent "don't trade on red days". Learning from excess return teaches it which setups beat the market.

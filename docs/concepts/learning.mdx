@@ -1,0 +1,51 @@
+---
+title: "How rules are learned"
+description: "Consolidation reads settled cases and proposes rule and playbook versions with evidence. Nothing goes live until a person approves it, and any rule can be paused or revoked."
+icon: "git-branch"
+tag: "In review"
+---
+
+<Warning>
+Consolidation is in review (PR #12). Rule versions, statuses and evidence checks are already on `main`.
+</Warning>
+
+**In short:** Prior suggests rules from what actually happened. You decide which ones go live.
+
+## From cases to rules
+
+<Steps>
+  <Step title="Read settled cases">Only cases whose outcome was known by the time consolidation runs.</Step>
+  <Step title="Find patterns">Losses suggest Rules ("skip when..."). Wins suggest Playbooks ("size up when...").</Step>
+  <Step title="Propose">Each proposal has a condition, an effect, plain text and the case IDs behind it. Its status is `proposed`.</Step>
+  <Step title="You review">In the console's review inbox you promote it, edit it or reject it. Promoting writes a new `current` version.</Step>
+</Steps>
+
+## Guard rails
+
+- **Evidence or nothing.** A rule version must cite case IDs, and its condition must match them. The store refuses a rule with no evidence.
+- **No noise rules.** Candidates go through a Benjamini-Hochberg false-discovery check, so random streaks don't become rules.
+- **Not too cautious.** If a skip rule missed more runners than dumps it avoided over 30 days, Prior proposes a looser version.
+- **Excess return, not raw PnL.** Rules learn from how a decision did against the benchmark.
+- **Kill switch.** Each rule carries a pause condition: rolling 30-day edge below zero. The automatic pause is being wired in.
+
+## Rule statuses
+
+| Status | Used in recall? | Meaning |
+|---|---|---|
+| `proposed` | No | Waiting for review |
+| `current` | Yes | Live |
+| `paused` | No | Stopped, can come back |
+| `replaced` | No | A newer version took over |
+| `revoked` | No | Turned off for good |
+
+## Effects
+
+| Effect | What it suggests |
+|---|---|
+| `skip` | Don't take this trade. Turns the hint to `skip` |
+| `size_multiplier` | Change size by `value` |
+| `max_leverage` | Cap leverage at `value` |
+| `exit_at` | Exit at `value` |
+| `prefer` | Prefer this setup |
+
+Today only `skip` changes `decision_hint`. Other effects come back in `rules` and `playbooks` for your agent to use.

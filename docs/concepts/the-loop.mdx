@@ -1,0 +1,42 @@
+---
+title: "The loop"
+description: "Prior runs one loop: record every decision, check back on how it went, learn rules from the results, and recall them before the next decision."
+icon: "repeat"
+---
+
+**In short:** your agent does two things, recall and record. Prior does the other two, check back and learn, in the background.
+
+<img src="/images/learn.jpg" alt="" className="rounded-lg" />
+
+```text
+   your agent
+      │
+      ├── 1. recall(facts, as of now) ─────────►  rules + playbooks + hint
+      │
+      ├── decide and trade  (your code, your keys)
+      │
+      └── 2. record(case) ─────────────────────►  Case
+                                                    │
+                           3. check back   1h · 6h · 24h · 7d · resolution
+                                                    │
+                                                 Outcome   (scored vs a benchmark)
+                                                    │
+                                    4. learn ──►  proposed Rule or Playbook
+                                                    │
+                                         you approve ──►  live, versioned, revocable
+```
+
+| Step | Who does it | What you get |
+|---|---|---|
+| **Recall** | Your agent calls `prior.recall` | Matching rules and playbooks, and a hint: `skip` or `proceed` |
+| **Record** | Your agent calls `prior.record` | A Case with an ID you can replay |
+| **Check back** | Prior, on a schedule | Outcome versions on the Case |
+| **Learn** | Prior proposes, you approve | New rule and playbook versions |
+
+## Why skips are recorded
+
+Most lessons hide in what the agent didn't do. If the agent skipped a token and it went 3x, that's a `runner_missed`. Without the skip on record, a rule that skips everything looks perfect forever.
+
+## Advice, not orders
+
+Recall returns a **hint**. Your code decides what to do with it. Prior never blocks a trade, signs a transaction or touches a key.

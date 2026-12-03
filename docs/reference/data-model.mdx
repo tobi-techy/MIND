@@ -1,0 +1,70 @@
+---
+title: "Data model"
+description: "The JSON shape of a Case, Outcome, Rule version, Subject and Recall result, with every field explained."
+icon: "database"
+---
+
+Every stored object has `known_at`. Times are UTC, written like `2026-12-03T21:58:04Z`.
+
+## Case
+
+```json
+{
+  "id": "case_8f3a21",
+  "agent_id": "ag_demo",
+  "subject_id": "sub_7xk",
+  "env": "test",
+  "kind": "spot",
+  "action": "buy",
+  "instrument": {"chain": "solana", "mint": "...", "symbol": "MOODENG", "venue": "jupiter", "market_id": null},
+  "decided_at": "2026-12-02T10:31:04Z",
+  "snapshot": {"seen_at": "2026-12-02T10:31:03Z", "facts": {"top10_holders_pct": 31}},
+  "reasoning": "Clean launch pattern matches P-02.",
+  "recalled": {"trace_id": "tr_...", "cutoff": "2026-12-02T10:31:04Z", "retrieved": [], "max_known_at": null},
+  "recorded_at": "2026-12-02T10:31:05Z",
+  "known_at": "2026-12-02T10:31:04Z",
+  "synthetic": false,
+  "outcome": null
+}
+```
+
+| Field | Values |
+|---|---|
+| `action` | `buy`, `sell`, `skip`, `bet_yes`, `bet_no`, `open_long`, `open_short`, `close` |
+| `kind` | `spot`, `prediction`, `perp` |
+| `env` | `test`, `live` |
+| `recalled.retrieved` | Each rule or playbook recall looked at: `type`, `id`, `known_at`, `matched` |
+
+## Outcome
+
+```json
+{"case_id": "case_8f3a21", "version": 2, "label": "loss", "pnl_pct": -18.0, "pnl_usd": -9.0,
+ "settled_at": "2026-12-03T10:31:04Z", "settled_by": "manual", "known_at": "2026-12-03T10:31:04Z",
+ "status": "settled", "synthetic": false}
+```
+
+`label` is one of `win`, `loss`, `flat`, `dump_avoided`, `runner_missed`, `rug`, `resolved_yes`, `resolved_no`. `status` is `open`, `partially_settled`, `settled` or `superseded`.
+
+## Rule version
+
+```json
+{"id": "rv_r14_v3", "rule_id": "R-14", "handle": "R-14", "agent_id": "ag_demo", "subject_id": null,
+ "kind": "rule", "version": 3, "status": "current",
+ "condition": {"all": [{"fact": "top10_holders_pct", "op": ">", "value": 30}]},
+ "effect": {"type": "skip", "value": null},
+ "text": "Skip when top-10 holders own more than 30%.",
+ "evidence": ["case_41a0", "case_5b77"],
+ "valid_from": "2026-12-01T08:12:40Z", "valid_to": null, "known_at": "2026-12-01T08:12:40Z",
+ "synthetic": false}
+```
+
+## Subject
+
+```json
+{"id": "sub_7xk", "external_id": "wallet_7xk", "agent_id": "ag_demo",
+ "created_at": "2026-12-01T08:00:00Z", "known_at": "2026-12-01T08:00:00Z", "synthetic": false}
+```
+
+## Recall result
+
+See [Recall before you trade](/build/recall#what-you-get-back).

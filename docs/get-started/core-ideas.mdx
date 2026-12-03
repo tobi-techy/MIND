@@ -1,0 +1,28 @@
+---
+title: "Core ideas"
+description: "The handful of words Prior uses everywhere: Agent, Subject, Case, Check-back, Outcome, Rule, Playbook, Version and As of."
+---
+
+**In short:** learn these nine words and the rest of the docs will read easily.
+
+| Word | Plain meaning |
+|---|---|
+| **Agent** | One trading bot. It has its own memory and its own keys, like a workspace. IDs look like `ag_demo`. |
+| **Subject** | Who a decision was for, such as one user's wallet. Rules can apply to one subject or the whole agent. |
+| **Case** | One decision: the facts the agent saw, what it did (`buy`, `skip`, `bet_yes` and so on), why, and what it recalled. |
+| **Check-back** | A planned look at the market after a decision, at 1h, 6h, 24h, 7d or when a market resolves. |
+| **Outcome** | What a check-back found: a label like `win` or `dump_avoided`, plus numbers. A Case can have several outcome versions. |
+| **Rule** | A learned "don't" or "be careful". Example: skip when top-10 holders own more than 30%. |
+| **Playbook** | A learned "this works". Example: size up when the pool is older than 6 hours and volume is rising. |
+| **Version** | Rules never change in place. Every edit, promotion, pause or revoke is a new version with its own dates. |
+| **As of** | The moment you're asking from. Every read in Prior takes one, and only sees what was known by then. |
+
+## The two times on everything
+
+| Field | Question it answers |
+|---|---|
+| `seen_at`, `decided_at` | When did the agent see the data, and when did it act? |
+| `known_at` | When did this fact, outcome or rule version become knowable? |
+| `valid_from`, `valid_to` | When was this rule version in force? |
+
+Read [Two clocks and as-of](/concepts/as-of) for why this matters.

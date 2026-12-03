@@ -1,0 +1,31 @@
+---
+title: "Status and changelog"
+description: "What is merged, what is in review and what is next."
+icon: "list-todo"
+---
+
+Prior is being built in the open for the Solana Perps and Prediction hackathon. Submissions close Tue 8 Dec 2026.
+
+| Piece | State |
+|---|---|
+| Store, `visible_at`, replay audit, leak sweep | Merged · #6 |
+| Python SDK and CLI | Merged · #11 |
+| One shared model package | In review · #14 |
+| Adapters: Jupiter and custom | In review · #8 |
+| Check-backs and settlement | In review · #9 |
+| Consolidation | In review · #12 |
+| Walk-forward eval | In review · #10 |
+| Console client | In review · #7 |
+| REST API and keys | Next |
+| Check-back runner | Next |
+| Jupiter Predict adapter | Next |
+| Console | Designed, wiring next |
+| MCP server | Planned |
+
+## Changelog
+
+<Update label="3 Dec 2026" description="Store, SDK and CLI">
+- Append-only SQLite store with `visible_at(T)`, lineage checks and the lookahead audit (#6).
+- The Python client (`prior.sdk.Prior`) and `python -m prior.cli`: non-blocking record, safe recall, replay and leak-test (#11).
+- README rewrite and these docs.
+</Update>

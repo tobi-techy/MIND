@@ -1,0 +1,158 @@
+---
+title: "Quickstart"
+description: "Install Prior, recall before a decision, record it, and prove with a replay audit that it only used past knowledge. Takes about five minutes."
+icon: "play"
+---
+
+**In short:** you'll run two scripts. The first records a decision with empty memory. The second teaches Prior one rule, so the same decision now comes back as `skip`.
+
+<Info>
+Local mode keeps everything in one SQLite file. There's no server and no API key. You need Python 3.11 or newer.
+</Info>
+
+<Steps>
+  <Step title="Install">
+    ```bash
+    git clone https://github.com/tobi-techy/PRIOR.git
+    cd PRIOR
+    python -m venv .venv && source .venv/bin/activate
+    pip install -e .
+    ```
+  </Step>
+
+  <Step title="Recall, decide, record, replay">
+    Save this as `quickstart.py` and run `python quickstart.py`.
+
+    ```python quickstart.py
+    from prior.sdk import Prior
+
+    prior = Prior.local("./prior.db", agent_id="ag_demo")
+
+    token = {"mint": "MoodEng1111111111111111111111111111111111111", "symbol": "MOODENG", "venue": "jupiter"}
+    facts = {"top10_holders_pct": 41.2, "liquidity_usd": 412_000, "pool_age_min": 38}
+
+    # 1. Ask what you know, as of right now
+    mem = prior.recall(instrument=token, facts=facts)
+    print("hint:", mem.decision_hint)
+
+    # 2. Decide with your own logic, then record it (skips too)
+    action = "skip" if mem.decision_hint == "skip" else "buy"
+    case = prior.record(
+        action,
+        instrument=token,
+        facts=facts,
+        recall=mem,
+        size_usd=50,
+        kind="spot",
+        reasoning="Clean launch, small size.",
+        synthetic=True,
+    )
+    print("case:", case.id, "saved:", case.accepted)
+
+    # 3. Prove the decision only used what was known at the time
+    audit = prior.replay(case.id)
+    print("replay passed:", audit.passed)
+
+    prior.close()
+    ```
+
+    ```text Output
+    hint: proceed
+    case: case_193a76c5... saved: True
+    replay passed: True
+    ```
+
+    Memory is empty, so the hint is `proceed`.
+  </Step>
+
+  <Step title="Look at it from the shell">
+    ```bash
+    export PRIOR_DB=./prior.db PRIOR_AGENT_ID=ag_demo
+    python -m prior.cli cases list
+    python -m prior.cli leak-test
+    ```
+    `leak-test` checks that no read returns anything from after its cutoff. It should print `passed true`.
+  </Step>
+
+  <Step title="Teach it one rule">
+    Pretend the agent bought a token two days ago, it lost 48%, and you saved a rule from it. Save this as `teach.py` and run it once.
+
+    ```python teach.py
+    from datetime import datetime, timedelta, timezone
+
+    import prior as store
+    from prior import Outcome, RuleVersion
+    from prior.core.models import RuleEffect
+    from prior.sdk import Prior
+
+    now = datetime.now(timezone.utc)
+    two_days_ago = now - timedelta(days=2)
+    yesterday = now - timedelta(days=1)
+
+    # A buy from two days ago that lost money
+    client = Prior.local("./prior.db", agent_id="ag_demo")
+    old = client.record(
+        "buy",
+        instrument={"mint": "Old1111111111111111111111111111111111111111", "symbol": "OLDCOIN", "venue": "jupiter"},
+        facts={"top10_holders_pct": 55},
+        size_usd=50,
+        kind="spot",
+        seen_at=two_days_ago,
+        decided_at=two_days_ago,
+        synthetic=True,
+    )
+    client.close()
+
+    # Settle it, then save a rule that cites it as evidence
+    mem = store.Prior.local("./prior.db")
+    mem.record_outcome(Outcome(
+        case_id=old.id, version=1, label="loss", pnl_pct=-48.0,
+        settled_at=yesterday, known_at=yesterday, synthetic=True,
+    ))
+    mem.record_rule(RuleVersion(
+        id="rv_r14_v1", rule_id="R-14", handle="R-14", agent_id="ag_demo",
+        text="Skip when top-10 holders own more than 30%.",
+        condition={"all": [{"fact": "top10_holders_pct", "op": ">", "value": 30}]},
+        effect=RuleEffect(type="skip"),
+        evidence=(old.id,),
+        valid_from=yesterday, known_at=yesterday, synthetic=True,
+    ))
+    mem.close()
+    ```
+  </Step>
+
+  <Step title="Run the first script again">
+    ```bash
+    python quickstart.py
+    ```
+    ```text Output
+    hint: skip
+    case: case_de34d597... saved: True
+    replay passed: True
+    ```
+    Same token, same facts. This time R-14 matches, so the agent skips. The replay still passes, because the rule was known a day before this decision.
+  </Step>
+</Steps>
+
+## See the audit catch a leak
+
+```bash
+python examples/prior_local.py
+```
+
+This example sneaks in a rule from the future. The replay audit fails and names the rule. That's the proof Prior can't cheat.
+
+<Tip>
+In a real agent you won't write rules by hand. Consolidation proposes them from settled cases and you approve them in the console. `teach.py` just shows what a rule looks like.
+</Tip>
+
+## Common mistakes
+
+- **Leaving out `synthetic`.** Local mode requires it. Use `True` for test data and `False` for real trades.
+- **Backdating `decided_at` but not `seen_at`.** `seen_at` defaults to now, and it must be at or before `decided_at`. Pass both.
+- **Not checking `accepted`.** `record` never raises by default. If `accepted` is `False`, read `error`, or pass `strict=True` while you develop.
+
+<CardGroup cols={2}>
+  <Card title="Record a decision" icon="arrow-right" href="/build/record">Every field, and why skips matter.</Card>
+  <Card title="Two clocks and as-of" icon="arrow-right" href="/concepts/as-of">Why the replay passed.</Card>
+</CardGroup>

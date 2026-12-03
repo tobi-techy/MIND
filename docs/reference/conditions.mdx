@@ -1,0 +1,29 @@
+---
+title: "Conditions"
+description: "Rule conditions are small JSON trees with all, any and not, and comparisons on facts. No LLM is involved in matching."
+icon: "braces"
+---
+
+**In short:** a condition says which facts a rule needs. It's plain JSON, checked the same way every time.
+
+```json
+{
+  "all": [
+    {"fact": "top10_holders_pct", "op": ">", "value": 30},
+    {"not": {"fact": "venue", "op": "in", "value": ["phoenix"]}}
+  ]
+}
+```
+
+| Piece | Meaning |
+|---|---|
+| `{"all": [...]}` | Every part must match |
+| `{"any": [...]}` | At least one part must match |
+| `{"not": ...}` | The part must not match |
+| `{"fact", "op", "value"}` | Compare one fact |
+
+Operators: `>`, `>=`, `<`, `<=`, `==`, `!=`, `in`. Number comparisons only work on numbers; `true` and `false` don't count as numbers.
+
+## Missing facts
+
+If a fact isn't in the snapshot, or its own `known_at` is after the cutoff, it's **missing**. A part with a missing fact never matches, and neither does `not` around it. So a rule can only fire on facts the agent really had.

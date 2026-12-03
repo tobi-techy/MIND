@@ -1,0 +1,28 @@
+---
+title: "REST API"
+description: "The hosted /v1 API for record, recall, cases and replay, with scoped test and live keys. Coming soon."
+icon: "globe"
+tag: "Coming"
+---
+
+<Warning>
+The REST API isn't live yet. The Python client already speaks it, so code written against `Prior(api_key=...)` will work when it ships. This reference will be generated from the OpenAPI spec.
+</Warning>
+
+## Planned basics
+
+- Base URL `https://api.prior.dev/v1`
+- `Authorization: Bearer pr_test_...` or `pr_live_...`
+- Scopes: `record`, `recall`, `read`
+- Every response has a `trace_id`
+- Every read takes `as_of`
+
+## Planned endpoints
+
+| Method | Path | Scope |
+|---|---|---|
+| `POST` | `/cases` | record |
+| `POST` | `/recall` | recall |
+| `GET` | `/cases` | read |
+| `GET` | `/cases/{id}` | read |
+| `POST` | `/cases/{id}/replay` | read |

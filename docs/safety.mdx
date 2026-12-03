@@ -1,0 +1,12 @@
+---
+title: "Security and safety"
+description: "Prior never holds keys or places trades, keeps an append-only record, and is built so a slow or broken Prior can't stall your trading loop."
+icon: "lock"
+---
+
+- **No keys, ever.** Prior refuses facts named like `private_key`, `secret_key`, `seed`, `seed_phrase`, `mnemonic`, `keypair` or `secret`. Adapters refuse keypairs.
+- **Append-only.** The database blocks `UPDATE` and `DELETE` on cases, outcomes and rule versions. Changes are new versions.
+- **People approve rules.** Consolidation only proposes. Promotion is a human step.
+- **Never in your way.** `record` returns within its budget and spills to disk if needed. `recall` times out to an empty, degraded result.
+- **Errors never echo secrets.** API errors never include your key or the request body.
+- **Provable.** Any decision can be replayed and audited for lookahead.

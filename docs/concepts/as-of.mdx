@@ -1,0 +1,56 @@
+---
+title: "Two clocks and as-of"
+description: "Every object in Prior records when it became knowable, and every read takes an as-of time, so memory can never hand your agent something from the future."
+icon: "clock"
+---
+
+**In short:** Prior only returns things that were known by the time you ask about. This one rule is what makes the memory trustworthy.
+
+## The gate
+
+Every read goes through one gate, `visible_at(T)`. It returns only:
+
+- Cases, outcomes and subjects with `known_at` at or before `T`
+- Rule versions with `known_at` at or before `T`, `valid_from` at or before `T`, and no `valid_to` yet at `T`
+
+An outcome that wasn't settled by `T` comes back as `pending`, with no label.
+
+## A worked example
+
+The agent bought $WIF at 14:00. It dumped at 18:00. That evening Prior learned a rule from it, with `known_at` 18:30.
+
+| You ask as of | Do you see the 14:00 buy? | Its outcome? | The new rule? |
+|---|---|---|---|
+| 13:00 | No | No | No |
+| 15:00 | Yes | `pending` | No |
+| 19:00 | Yes | `loss` | Yes |
+
+So if you replay a 15:00 decision, the rule simply isn't there, because it couldn't have been.
+
+## Try it
+
+```bash
+# what the agent could see on 1 Dec
+python -m prior.cli cases list --as-of 2026-12-01
+
+# the same recall, rewound
+python -m prior.cli recall --facts facts.json --as-of 2026-12-01T09:00:00Z
+```
+
+In Python, pass `as_of` to `recall` or `cases.list`:
+
+```python
+from datetime import datetime, timezone
+
+mem = prior.recall(facts=facts, as_of=datetime(2026, 12, 1, 9, tzinfo=timezone.utc))
+page = prior.cases.list(as_of="2026-12-01")
+```
+
+## Rules that keep it honest
+
+- **Time order on write.** A Case must have `seen_at` at or before `decided_at`, and `decided_at` at or before `recorded_at`. Otherwise you get `time_order_violation`.
+- **Lineage.** Nothing can claim to be known before the things it was built from. A rule's `known_at` can't be earlier than its evidence. Otherwise you get `lineage_violation`.
+- **Append-only.** Nothing is edited or deleted. A change is a new version.
+- **Missing facts never match.** If a fact wasn't there, or its own `known_at` is after the cutoff, no condition that needs it can fire.
+
+<Card title="Next: Replay audit" icon="arrow-right" href="/concepts/replay">Turn this into proof.</Card>

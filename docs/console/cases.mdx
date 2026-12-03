@@ -1,0 +1,45 @@
+---
+title: "Cases"
+description: "Find any decision your agent made, filter by outcome, token or subject, and open it to see what it saw, recalled, decided, executed and how it turned out."
+icon: "table"
+---
+<Info>
+The console is designed and being wired to the store. These pages describe the screens as designed, so the steps may shift slightly before launch.
+</Info>
+
+**In short:** every decision is a row. Click one to read its whole story.
+
+## Find a case
+
+- **Filter** by outcome (win, loss, dump avoided, runner missed), action, token or subject.
+- **Search** with ⌘K for a token like `$MOODENG` or a case ID like `case_8f3a21`.
+- **Rewind** with As of to see the list as it was at a past moment.
+
+## Read a case
+
+Click a row. A panel slides in from the right with tabs: **Overview**, **Trace**, **JSON** and **API**.
+
+The Overview tells the story in numbered steps:
+
+| Step | What it shows |
+|---|---|
+| **1. Saw** | The facts the agent had, each with when it was known |
+| **2. Recalled** | The rules and playbooks that matched, and what was ignored and why |
+| **3. Decided** | The action and the agent's reasoning |
+| **4. Executed** | Fill, price, slippage, fee and the transaction |
+| **5. Checked back** | The price after the decision against SOL, with check-back markers and the edge |
+
+The **Replay audit** card sits under the steps. See [Replay a case](/console/replay).
+
+## Developer tabs
+
+- **JSON**: the full case. Click **Copy**.
+- **API**: the same read as curl, Python and CLI, ready to paste.
+- **Trace**: how long recall, rule checks, the model and execution took.
+
+The same read in code:
+
+```bash
+python -m prior.cli cases list --outcome loss --since 7d
+python -m prior.cli cases show case_8f3a21
+```

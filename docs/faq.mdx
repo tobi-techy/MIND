@@ -1,0 +1,16 @@
+---
+title: "FAQ"
+description: "Short answers to the questions people ask first about Prior."
+icon: "circle-help"
+---
+
+<AccordionGroup>
+  <Accordion title="Is this a trading bot?">No. Prior is memory for a trading bot. Your agent makes the calls.</Accordion>
+  <Accordion title="Does it predict prices?">No. It learns from your agent's own track record.</Accordion>
+  <Accordion title="Why record skips?">Most lessons hide there. A rule that skips everything looks safe until you count the runners it missed.</Accordion>
+  <Accordion title="Why not raw PnL?">Raw PnL punishes the agent for market-wide moves. Prior scores against a benchmark.</Accordion>
+  <Accordion title="What does time-honest mean?">For any past decision you can prove which memory it used, and that all of it existed before the decision. Run `prior replay <case> --audit`.</Accordion>
+  <Accordion title="Can a rule go live by itself?">No. Consolidation proposes. A person promotes, and any rule can be paused or revoked.</Accordion>
+  <Accordion title="What if Prior is down?">Your agent keeps trading. `record` spills to disk and retries. `recall` returns an empty degraded result.</Accordion>
+  <Accordion title="Is there a hosted API?">Not yet. The client already supports `Prior(api_key=...)` and will point at `/v1` when the server ships. Use local mode today.</Accordion>
+</AccordionGroup>

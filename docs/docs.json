@@ -1,0 +1,157 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "almond",
+  "name": "Prior",
+  "description": "Memory for trading agents. Record every call, check back on how it went, learn rules, and recall them as of the moment you decide.",
+  "colors": {
+    "primary": "#111111",
+    "light": "#F2EFE6",
+    "dark": "#111111"
+  },
+  "favicon": "/logo/favicon.png",
+  "logo": {
+    "light": "/logo/light.png",
+    "dark": "/logo/dark.png",
+    "href": "/"
+  },
+  "fonts": {
+    "family": "Inter"
+  },
+  "appearance": {
+    "default": "light"
+  },
+  "background": {
+    "decoration": "grid"
+  },
+  "icons": {
+    "library": "lucide"
+  },
+  "contextual": {
+    "options": [
+      "copy",
+      "view",
+      "chatgpt",
+      "claude",
+      "cursor",
+      "mcp"
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Spec",
+        "href": "https://github.com/tobi-techy/PRIOR/blob/main/docs/PRIOR-TECHNICAL-SPEC.md"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/tobi-techy/PRIOR"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Docs",
+        "groups": [
+          {
+            "group": "Get started",
+            "pages": [
+              "index",
+              "get-started/what-is-prior",
+              "get-started/quickstart",
+              "get-started/coding-agents",
+              "get-started/core-ideas"
+            ]
+          },
+          {
+            "group": "How Prior works",
+            "pages": [
+              "concepts/the-loop",
+              "concepts/as-of",
+              "concepts/replay",
+              "concepts/check-backs",
+              "concepts/learning",
+              "concepts/benchmark",
+              "concepts/evals"
+            ]
+          },
+          {
+            "group": "Build",
+            "pages": [
+              "build/record",
+              "build/recall",
+              "build/rules",
+              "build/subjects",
+              "build/venues",
+              "build/going-live"
+            ]
+          },
+          {
+            "group": "More",
+            "pages": [
+              "safety",
+              "faq",
+              "status"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Console",
+        "groups": [
+          {
+            "group": "Using the console",
+            "pages": [
+              "console/tour",
+              "console/agents-and-keys",
+              "console/cases",
+              "console/replay",
+              "console/review",
+              "console/memory",
+              "console/check-backs",
+              "console/evals",
+              "console/ask-and-playground"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Agents and MCP",
+        "groups": [
+          {
+            "group": "For AI agents",
+            "pages": [
+              "agents/overview",
+              "agents/setup-prompt",
+              "agents/agents-md",
+              "agents/mcp",
+              "agents/llms"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/sdk",
+              "reference/cli",
+              "reference/data-model",
+              "reference/conditions",
+              "reference/errors",
+              "reference/api"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/tobi-techy/PRIOR",
+      "x-twitter": "https://x.com/Tobi_Builder"
+    }
+  }
+}

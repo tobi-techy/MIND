@@ -1,0 +1,41 @@
+---
+title: "What is Prior"
+description: "Prior gives a trading agent a memory it can trust: every decision is recorded, settled later, and turned into rules that only use what was known at the time."
+---
+
+**In short:** Prior is memory for trading agents. Your agent asks Prior what it knows before a trade, and tells Prior what it did after. Prior does the remembering, the checking and the learning.
+
+## The problem
+
+Trading agents make the same mistake twice.
+
+- **They forget.** Last week's rug looks brand new this week.
+- **They never learn from what they skipped.** If the agent passed on a token that went 5x, nobody tells it.
+- **Their lessons can't be trusted.** A backtest that quietly sees tomorrow's price looks brilliant and means nothing.
+
+## What Prior does
+
+| Your agent | Prior |
+|---|---|
+| Asks "what do I know?" before deciding | Returns matching rules, playbooks and a hint, as of that exact moment |
+| Decides and trades with its own keys | Stays out of the way. It never signs or trades |
+| Says what it did, even a skip | Saves it as a Case and schedules check-backs |
+| Keeps going | Settles outcomes, proposes rules, waits for your approval |
+
+## What makes it different
+
+**It's time-honest.** Every stored thing carries the time it became knowable. Every read asks "as of when?". So you can replay any past decision and prove it only used memory that existed at that moment. See [Replay audit](/concepts/replay).
+
+**It learns from skips.** A skip rule that keeps missing runners gets a looser version proposed. See [How rules are learned](/concepts/learning).
+
+**It scores fairly.** A trade that lost 10% while the market lost 20% did well. Prior compares against a benchmark, not raw PnL. See [Scoring vs a benchmark](/concepts/benchmark).
+
+## What Prior is not
+
+- Not a trading bot. Your agent makes every call.
+- Not a price predictor. It learns from your agent's own track record.
+- Not fine-tuning. Memory lives in a store you can read, replay and revoke.
+
+<Card title="Next: Quickstart" icon="arrow-right" href="/get-started/quickstart">
+  Record and replay your first decision in five minutes.
+</Card>

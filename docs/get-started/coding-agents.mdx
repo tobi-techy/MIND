@@ -1,0 +1,43 @@
+---
+title: "Set up with your coding agent"
+description: "Paste one prompt into Claude Code, Cursor or Codex and it wires Prior into your trading agent: recall before each trade, record after, skips included."
+icon: "bot"
+---
+
+**In short:** copy the prompt below into your coding agent, in the repo where your trading bot lives. It reads these docs and does the wiring.
+
+```text Setup prompt
+Add Prior memory to this trading agent. Docs: https://github.com/tobi-techy/PRIOR (read README.md and docs/).
+
+1. Install: pip install "git+https://github.com/tobi-techy/PRIOR.git"
+2. Open one client at startup:
+   from prior.sdk import Prior
+   prior = Prior.local("./prior.db", agent_id="<agent id>")
+3. Before every trade decision, call:
+   mem = prior.recall(instrument={"mint": ..., "symbol": ..., "venue": ...}, facts={...})
+   Pass the same facts the agent uses to decide. Plain numbers and strings only.
+   If mem.decision_hint == "skip", log the matched rules in mem.rules.
+   If mem.degraded is True, carry on without memory. Never block the loop on Prior.
+4. After every decision, including skips, call:
+   prior.record(action, instrument=..., facts=..., recall=mem, size_usd=..., kind="spot",
+                reasoning="<one line>", synthetic=False)
+   action is one of buy, sell, skip, bet_yes, bet_no, open_long, open_short, close.
+5. Never pass private keys, seeds or keypairs in facts. Prior refuses them.
+6. Call prior.close() on shutdown.
+7. Add a test that records one case and asserts prior.replay(case.id).passed is True.
+Do not change trading logic beyond honouring decision_hint where I tell you to.
+```
+
+<Note>
+When the hosted API ships, step 2 becomes `Prior(api_key=os.environ["PRIOR_API_KEY"])`. Nothing else changes.
+</Note>
+
+## Give your agent the docs
+
+- Point it at `/llms.txt` for an index of every page, or `/llms-full.txt` for the whole site in one file.
+- Every page has a **Copy page** menu with Markdown, and links to open it in ChatGPT, Claude or Cursor.
+- Add the docs MCP server so it can search these docs while it works. See [Docs for agents](/agents/llms).
+
+<Card title="Add AGENTS.md to your repo" icon="file-text" href="/agents/agents-md">
+  A short file your coding agent reads every session, so it keeps using Prior correctly.
+</Card>

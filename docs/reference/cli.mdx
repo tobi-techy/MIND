@@ -1,0 +1,40 @@
+---
+title: "CLI"
+description: "Read cases, run recall, replay a decision with its lookahead audit, and run the leak test from your shell. Every command can print JSON."
+icon: "terminal"
+---
+
+```bash
+export PRIOR_DB=./prior.db
+export PRIOR_AGENT_ID=ag_demo
+```
+
+| Command | Does |
+|---|---|
+| `python -m prior.cli cases list` | List cases. Filters: `--outcome`, `--subject`, `--since`, `--as-of` |
+| `python -m prior.cli cases show <case_id>` | One case as JSON. `--as-of` to rewind |
+| `python -m prior.cli recall --facts facts.json` | Recall with facts from a JSON file. `--as-of`, `--seen-at`, `--subject` |
+| `python -m prior.cli replay <case_id> --audit` | Replay audit. Exits `1` on a fail |
+| `python -m prior.cli leak-test` | Time-honesty sweep. Exits `1` on a fail or an empty store |
+
+## Options on every command
+
+| Option | Env var | Meaning |
+|---|---|---|
+| `--db` | `PRIOR_DB` | SQLite path for local mode |
+| `--agent` | `PRIOR_AGENT_ID` | Agent ID for local mode |
+| `--api-key` | `PRIOR_API_KEY` | Hosted mode (coming) |
+| `--base-url` | `PRIOR_BASE_URL` | Hosted API URL |
+| `--json` | | Print JSON for scripts |
+| `--strict` | | Raise on failed records |
+
+## Examples
+
+```bash
+python -m prior.cli cases list --since 7d
+python -m prior.cli cases list --outcome loss --as-of 2026-11-30
+python -m prior.cli recall --facts facts.json --as-of 2026-11-30T09:00:00Z
+python -m prior.cli replay case_8f2c --audit --json
+```
+
+After `pip install`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.

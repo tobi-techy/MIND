@@ -1,0 +1,72 @@
+---
+title: "Replay and the lookahead audit"
+description: "Rebuild any past decision with exactly the memory it had, and get a pass or fail that names anything from after the decision."
+icon: "shield-check"
+---
+
+**In short:** `replay` answers one question. Did this decision use anything it couldn't have known yet?
+
+## Run it
+
+<CodeGroup>
+```bash CLI
+python -m prior.cli replay case_8f2c --audit
+```
+
+```python Python
+audit = prior.replay("case_8f2c")
+print(audit.passed, audit.violations)
+```
+</CodeGroup>
+
+```json Result
+{
+  "case_id": "case_8f2c",
+  "cutoff": "2026-11-12T15:00:00Z",
+  "replay_match": true,
+  "objects_touched": 4,
+  "max_known_at": "2026-11-12T14:58:10Z",
+  "violations": [],
+  "excluded_as_future": {"outcomes": 3, "rule_versions": 1, "cases": 212},
+  "passed": true
+}
+```
+
+The CLI exits `0` on a pass and `1` on a fail, so you can use it in CI.
+
+## What it checks
+
+<Steps>
+  <Step title="Rebuild">It reads memory as of the case's `decided_at` and runs recall again with the stored snapshot.</Step>
+  <Step title="Compare">The rebuilt set of rules and playbooks must match what was stored with the case. That's `replay_match`.</Step>
+  <Step title="Check every object">Every object it touched must have `known_at` at or before the cutoff. Each one that doesn't is a violation, named by ID.</Step>
+  <Step title="Check the stored claim">Anything the case says it recalled must exist and must not be from after the cutoff.</Step>
+</Steps>
+
+## Reading the result
+
+| Field | Meaning |
+|---|---|
+| `passed` | `true` only when everything below is clean |
+| `replay_match` | The rebuilt recall matches the stored one |
+| `max_known_at` | The newest thing the decision touched. Must be at or before `cutoff` |
+| `violations` | Plain-language problems, each naming an object |
+| `excluded_as_future` | How many things existed later and were correctly hidden |
+
+## See a failure on purpose
+
+```bash
+python examples/prior_local.py
+```
+
+It saves a rule dated nine days after a decision, then claims the decision used it. The audit fails with `rule rv_late known_at is after cutoff`.
+
+## The leak test
+
+`replay` checks one case. `leak-test` sweeps the whole store across many cutoffs and fails if any read returns something from after its cutoff.
+
+```bash
+python -m prior.cli leak-test
+```
+
+An empty store doesn't count as a pass.

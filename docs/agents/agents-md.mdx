@@ -1,0 +1,23 @@
+---
+title: "AGENTS.md"
+description: "A short file to drop into your repo so any coding agent keeps using Prior correctly in every session."
+icon: "file-text"
+---
+
+Save this as `AGENTS.md` in your bot's repo, or add it to an existing one.
+
+```markdown AGENTS.md
+## Prior memory
+
+This agent uses Prior (https://github.com/tobi-techy/PRIOR) for trading memory.
+
+- Call `prior.recall(...)` right before every trade decision. Call `prior.record(...)` right after, including skips.
+- Pass the same `facts` dict to both. Facts are plain numbers, strings or booleans.
+- `decision_hint` is advice. Only honour it where the code already does.
+- If `recall` returns `degraded=True`, continue without memory. Never block or retry in the trade path.
+- `record` never raises unless `strict=True`. Check `accepted` and log `error`.
+- Never put keys, seeds, mnemonics or keypairs in facts.
+- Use `synthetic=True` for tests and `synthetic=False` for real trades.
+- Never edit or delete stored cases or rules. Write a new version instead.
+- Before merging, `python -m prior.cli leak-test` must pass.
+```

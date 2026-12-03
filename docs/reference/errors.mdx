@@ -1,0 +1,28 @@
+---
+title: "Errors"
+description: "The errors Prior raises, what each one means, and which ones are worth retrying."
+icon: "triangle-alert"
+---
+
+## Client errors (`prior.sdk.errors`)
+
+| Error | Meaning |
+|---|---|
+| `PriorError` | Base class for everything below |
+| `PriorValidationError` | You passed something Prior won't send, like a bad action, a secret in facts or an unknown subject |
+| `RecordError` | A record failed. Only raised when `strict=True` |
+| `TransportError` | The API couldn't be reached. Never includes the request body |
+| `ApiError` | A structured error from the API, with `error_type`, `field` and `status` |
+| `SpineUnavailable` | The local store couldn't be loaded |
+
+## Error types
+
+| Type | Meaning | Retry? |
+|---|---|---|
+| `time_order_violation` | Times are out of order, like `seen_at` after `decided_at` | No |
+| `lineage_violation` | Something claims to be known before what it was built from | No |
+| `conflict` | That ID already exists | No |
+| `invalid_request` | A required field is missing, like a rule's evidence | No |
+| `not_found` | No such case | No |
+| `unauthorized`, `forbidden_scope` | Key missing or lacks the scope | No |
+| Network errors, `5xx`, `429` | Temporary | Yes. `record` spills and retries these for you |

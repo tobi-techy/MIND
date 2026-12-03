@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/prior-banner-dark.png">
-    <img alt="Prior. Memory for trading agents." src="docs/assets/prior-banner-light.png" width="100%">
-  </picture>
+  <img alt="Prior. Memory for trading agents." src="docs/assets/prior-banner.png" width="100%">
 </p>
 
 <h3 align="center">Your trading agent remembers every call, finds out how it went, and learns before the next one.</h3>
@@ -123,7 +120,6 @@ Every read goes through **one gate**, `visible_at(T)`. It only returns things wi
 **Why it matters.** Say the agent bought $WIF at 14:00 and it dumped at 18:00. A rule learned from that dump has `known_at = 18:00` or later. If you replay a 15:00 decision, that rule simply isn't there, because it couldn't have been.
 
 That gives you **deterministic replay**:
-Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4, checked on PyPI on 3 Dec 2026 (released 19 Nov 2026). The build backend is setuptools 84.2.1, still the current PyPI release that day. No other libraries.
 
 ```bash
 prior replay case_8f2c --audit
@@ -192,7 +188,7 @@ prior.record("skip", instrument=token, facts=facts, recall=mem,
 
 ## Quickstart
 
-Needs Python 3.11 or newer.
+Needs Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4.
 
 ```bash
 git clone https://github.com/tobi-techy/MIND.git
@@ -266,6 +262,7 @@ python -m prior.cli replay <case_id> --audit
 python -m prior.cli leak-test
 ```
 
+- After `pip install -e .`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.
 - Add `--json` to any command for scripts.
 - `leak-test` runs the time-honesty checks against the Cases in your database and exits non-zero on failure. An empty database doesn't count as a pass.
 
@@ -360,13 +357,13 @@ Prior is being built in the open for the Solana **Perps and Prediction** hackath
 
 | Piece | What it does | State |
 |---|---|---|
-| Store and replay audit | Append-only SQLite, `visible_at(T)`, lookahead audit, leak sweep | ✅ Built · #6 |
-| SDK and CLI | Non-blocking record, safe recall, replay, leak-test | ✅ Built · #11 |
-| Adapters | Jupiter and custom swap wrap, never signs | ✅ Built · #8 |
-| Check-back and settle | Check-backs for every Case, outcome versions, CoinGecko price | ✅ Built · #9 |
-| Consolidation | Proposes rules and playbooks, too-cautious loop, FDR | ✅ Built · #12 |
-| Walk-forward eval | `no_memory` vs `prior` vs `shuffled` | ✅ Built · #10 |
-| Console client | Typed reads for the dashboard | ✅ Built · #7 |
+| Store and replay audit | Append-only SQLite, `visible_at(T)`, lookahead audit, leak sweep | ✅ Merged · #6 |
+| SDK and CLI | Non-blocking record, safe recall, replay, leak-test | ✅ Merged · #11 |
+| Adapters | Jupiter and custom swap wrap, never signs | 🟡 In review · #8 |
+| Check-back and settle | Check-backs for every Case, outcome versions, CoinGecko price | 🟡 In review · #9 |
+| Consolidation | Proposes rules and playbooks, too-cautious loop, FDR | 🟡 In review · #12 |
+| Walk-forward eval | `no_memory` vs `prior` vs `shuffled` | 🟡 In review · #10 |
+| Console client | Typed reads for the dashboard | 🟡 In review · #7 |
 | One shared model package | Every service on `prior.core` | 🔜 Next |
 | REST API and keys | `/v1` server, scoped `pr_live_` / `pr_test_` keys | 🔜 Next |
 | Check-back runner | Settles due Cases on a schedule | 🔜 Next |
@@ -399,17 +396,6 @@ tracemind/     legacy, frozen
 
 ---
 
-## Prior
-
-`Prior.local(path)` records a case, recalls only what was knowable at a cutoff, and replays the decision with a lookahead audit. It advises. It does not decide, and it does not place trades.
-
-```python
-from prior import Prior
-
-prior = Prior.local("./prior.db")
-```
-
-`python examples/prior_local.py` records a synthetic case, recalls it, seeds a rule whose `known_at` is after the decision, and exits only if that replay audit fails. `python -m prior replay CASE --audit --db ./prior.db` prints an audit and exits non-zero when it fails.
 
 ## Tests
 

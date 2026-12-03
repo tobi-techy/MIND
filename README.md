@@ -1,124 +1,450 @@
-# TraceMind
+<p align="center">
+  <img alt="Prior. Memory for trading agents." src="docs/assets/prior-banner.png" width="100%">
+</p>
 
-Python library for point-in-time episode traces and a deterministic checklist. Import it into an agent. TraceMind does not place trades.
+<h3 align="center">Your trading agent remembers every call, finds out how it went, and learns before the next one.</h3>
 
-`decide(context, memories)` is the decision. It is deterministic given the context and the memory list. Baseline is the same call with `memories=[]`. A loaded skill is another item in that list. Hard declines are not overridable.
+<p align="center">
+  Time-honest by design. Prior can never hand your agent something it couldn't have known at the moment it decided.
+</p>
 
-Thresholds, written down before any held-out run: liquidity under 15000 USD, token age under 48 hours. They are not tuned on a holdout.
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#core-ideas">Core ideas</a> ·
+  <a href="#a-case-from-start-to-finish">Example</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="docs/PRIOR-TECHNICAL-SPEC.md">Spec</a>
+</p>
 
-A fact with no `as_of` is absent. It is not treated as current.
+---
 
-## Install
+## Contents
 
-Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4, checked on PyPI on 3 Dec 2026 (released 19 Nov 2026). The build backend is setuptools 84.2.1, still the current PyPI release that day. No other libraries.
+- [Why Prior](#why-prior)
+- [How it works](#how-it-works)
+- [Core ideas](#core-ideas)
+- [Two clocks, no lookahead](#two-clocks-no-lookahead)
+- [A Case from start to finish](#a-case-from-start-to-finish)
+- [Quickstart](#quickstart)
+- [SDK reference](#sdk-reference)
+- [CLI reference](#cli-reference)
+- [Check-backs and outcomes](#check-backs-and-outcomes)
+- [How Prior learns](#how-prior-learns)
+- [Evals](#evals)
+- [Venues and adapters](#venues-and-adapters)
+- [Safety](#safety)
+- [Status](#status)
+- [Repo layout](#repo-layout)
+- [Tests](#tests)
+- [FAQ](#faq)
 
-```bash
-python -m venv .venv
-.venv/bin/pip install -e .
+---
+
+## Why Prior
+
+Trading agents make the same mistake twice.
+
+- **They forget.** Last week's rug looks brand new this week.
+- **They never learn from what they skipped.** If the agent passed on a token that went 5x, nobody tells it.
+- **Their "lessons" can't be trusted.** When an agent says it learned something, there's usually no way to prove the lesson didn't peek at the future. A backtest that sees tomorrow's price looks brilliant and means nothing.
+
+Prior is a memory layer your agent calls **before** and **after** every decision. It records what happened, goes back later to see how it turned out, turns repeated mistakes into rules, and hands those rules back at the next decision. It does all of that only with what was actually known at the time.
+
+> Prior advises. It never signs a transaction, holds a key or places a trade. Your agent stays in control.
+
+---
+
+## How it works
+
+Four steps, on a loop.
+
+| | Step | What happens |
+|---|---|---|
+| 1 | **Record** | Every bet, trade **or skip** becomes a **Case**: what the agent saw, what it decided, why, and what actually filled. |
+| 2 | **Check back** | Later (1h, 6h, 24h, 7d, or when a market resolves) Prior looks again and settles the Case: win, loss, dump avoided, runner missed and so on. |
+| 3 | **Learn** | Patterns across settled Cases become proposed **Rules** (from losses) and **Playbooks** (from wins). Each cites the Cases it came from. You promote it before it goes live. |
+| 4 | **Recall** | Before the next decision, the agent asks "what do I know, as of now?" and gets the matching rules, similar past Cases and a hint: `skip` or `proceed`. |
+
+```
+   your agent
+      │
+      ├── 1. recall(facts, as_of=now) ──────►  rules + similar cases + hint
+      │
+      ├── decide and trade  (your code, your keys)
+      │
+      └── 2. record(case) ──────────────────►  Case
+                                                 │
+                          3. check back  1h · 6h · 24h · 7d · resolution
+                                                 │
+                                              Outcome   (scored vs a benchmark)
+                                                 │
+                                   4. consolidate ──►  proposed Rule / Playbook
+                                                 │
+                                         you promote ──►  live · versioned · revocable
 ```
 
-## Decide
+---
+
+## Core ideas
+
+| Term | Plain meaning |
+|---|---|
+| **Agent** | One trading bot. It has its own memory and its own API keys, like a workspace. |
+| **Subject** | Who or what a decision was for, such as one user's wallet. Rules can apply to one subject or the whole agent. |
+| **Case** | One decision: the snapshot of facts the agent saw, the action (`buy`, `skip`, `bet_yes` …), the reasoning, what it recalled and the execution. |
+| **Check-back** | A scheduled look at the market after the decision. |
+| **Outcome** | What a check-back found, as a label plus numbers. A Case can get several outcome versions as more check-backs land. |
+| **Rule** | A learned "don't" or "be careful", e.g. *skip when top-10 holders own over 30%*. It has a condition, an effect and evidence. |
+| **Playbook** | A learned "this works", e.g. *size up when the pool is over 6h old and volume is rising*. |
+| **Version** | Rules never change in place. Every edit, promotion, pause or revoke is a new version with its own dates. |
+| **As of** | The moment you're asking from. Every read in Prior takes one. |
+
+---
+
+## Two clocks, no lookahead
+
+This is the part that makes Prior different, so here it is slowly.
+
+Every object carries **two kinds of time**:
+
+| Field | Question it answers |
+|---|---|
+| `seen_at`, `decided_at` | When did the agent see the data, and when did it act? |
+| `known_at` | When did *this fact, outcome or rule version* become knowable? |
+| `valid_from`, `valid_to` | When was this rule version in force? |
+
+Every read goes through **one gate**, `visible_at(T)`. It only returns things with `known_at <= T`, and for rules also `valid_from <= T` and no `valid_to` yet. An outcome that wasn't settled at `T` comes back as `pending`, with no label.
+
+**Why it matters.** Say the agent bought $WIF at 14:00 and it dumped at 18:00. A rule learned from that dump has `known_at = 18:00` or later. If you replay a 15:00 decision, that rule simply isn't there, because it couldn't have been.
+
+That gives you **deterministic replay**:
+
+```bash
+prior replay case_8f2c --audit
+```
+
+It rebuilds the decision with exactly the memory it had and checks every rule and outcome it touched. If anything has `known_at` after the decision, the audit fails and names it.
+
+```json
+{
+  "case_id": "case_8f2c",
+  "cutoff": "2026-11-12T15:00:00Z",
+  "replay_match": true,
+  "objects_touched": 4,
+  "max_known_at": "2026-11-12T14:58:10Z",
+  "violations": [],
+  "passed": true
+}
+```
+
+---
+
+## A Case from start to finish
+
+A memecoin spot agent looking at a new token on Jupiter.
+
+**1. Recall, before deciding.** The agent sends what it sees:
 
 ```python
-from datetime import datetime, timezone
-
-from tracemind import Context, Fact, decide
-
-when = datetime(2025, 6, 1, tzinfo=timezone.utc)
-context = Context(
-    mint="<mint>",
-    synthetic=False,
-    decision_time=when,
-    facts={
-        "mint_authority_active": Fact(value=False, as_of=when),
-        "freeze_authority_active": Fact(value=False, as_of=when),
-        "liquidity_usd": Fact(value=20_000, as_of=when),
-        "token_age_hours": Fact(value=72, as_of=when),
-    },
+mem = prior.recall(
+    instrument={"mint": "<mint>", "symbol": "MOODENG", "venue": "jupiter"},
+    facts={"top10_holders_pct": 41.2, "liquidity_usd": 412_000, "pool_age_min": 38},
 )
-result = decide(context, [])
 ```
 
-`result.action` is `"accept"` or `"decline"`. A decline's `reason` is the checklist code, or the id of the skill that fired.
+Prior answers with what was knowable right now (example values):
 
-Today, pass `memories=[]`. Later, pass a skill loaded from markdown. The selector is the JSON block. Prose in the file is not a rule, and a file with no structured `applies_when` is rejected.
+```json
+{
+  "decision_hint": "skip",
+  "rules": [
+    {
+      "id": "R-14", "version": 3,
+      "text": "Skip when top-10 holders own more than 30%.",
+      "condition": {"all": [{"fact": "top10_holders_pct", "op": ">", "value": 30}]},
+      "effect": {"type": "skip"},
+      "evidence": ["case_41a0", "case_5b77", "case_7c19"]
+    }
+  ],
+  "similar_cases": [],
+  "max_known_at": "2026-11-29T09:12:00Z"
+}
+```
+
+**2. Record the decision, even a skip.**
 
 ```python
-from pathlib import Path
-
-from tracemind import load_skill
-
-skill = load_skill(Path("examples/fixture_skill.md"))
-later = decide(context, [skill])
+prior.record("skip", instrument=token, facts=facts, recall=mem,
+             kind="spot", reasoning="R-14 fired: 41% in top 10")
 ```
 
-The context above has no `fixture_flag`, so that skill does not fire. [examples/agent_call.py](examples/agent_call.py) is the copyable version: `decide(context, [])` first, then the same call with the loaded skill. It does not place a trade.
+**3. Check back.** Prior looks at the price at 1h, 6h, 24h and 7d. At 24h the token is down 63%, so the outcome is `dump_avoided`. If it had gone up 3x instead, it would be `runner_missed`, and that evidence would count *against* R-14.
 
-## Retrieve
+**4. Learn.** If R-14 starts missing more runners than dumps it avoids, consolidation proposes a looser version (say, over 45% instead of over 30%) with the Cases that justify it. You review it and promote it or not.
 
-`retrieve(query, decision_time, items)` keeps items whose `outcome_known_time` is present and at or before `decision_time`. A missing time is excluded. A later time is excluded. An equal time stays, same as `point_in_time_filter`. An empty list is a valid store.
+---
 
-`query` is written on the log. It does not select or rank. This package does not score, so `scores` is an empty list.
+## Quickstart
 
-```python
-from tracemind import retrieve
-
-found = retrieve("fixture-query", when, items)
-found.items
-found.log.selected
-found.log.excluded_reasons
-```
-
-## CLI
-
-`python -m tracemind` uses the stdlib argument parser. `decide` with no `--memory` is the empty memory list. `retrieve` reads a JSON list.
+Needs Python 3.11 or newer. The only runtime dependency is pydantic 2.14.4.
 
 ```bash
-python -m tracemind decide tests/fixtures/contexts/fixture-episode-1.json
-python -m tracemind decide tests/fixtures/contexts/fixture-episode-1.json --memory examples/fixture_skill.md
-python -m tracemind retrieve tests/fixtures/memory-items.json --decision-time 2025-06-01T00:00:00Z --query fixture-query
-python -m tracemind list episodes
-python -m tracemind read episodes <id>
+git clone https://github.com/tobi-techy/MIND.git
+cd MIND
+python -m venv .venv && source .venv/bin/activate
+pip install -e .
 ```
 
-## Episodes
+### Record and recall (local mode)
 
-Real episodes land in `episodes/`, one JSON file per id. The snapshot each episode points at lands in `contexts/`. `write_episode` appends. An id that already exists raises `EpisodeExistsError`. It does not overwrite.
+Local mode keeps everything in one SQLite file, so there's no server to run.
 
 ```python
-from tracemind import list_episodes, read_episode, write_episode
+from prior.sdk import Prior
 
-path = write_episode("episodes", episode, context=context, context_directory="contexts")
-for item in list_episodes("episodes"):
-    print(item.id, item.decision.action)
-loaded = read_episode("episodes", episode.id)
+prior = Prior.local("./prior.db", agent_id="ag_demo")
+
+token = {"mint": "<mint>", "symbol": "MOODENG", "venue": "jupiter"}
+facts = {"top10_holders_pct": 41.2, "liquidity_usd": 412_000, "pool_age_min": 38}
+
+# 1. Ask what you know, as of now
+mem = prior.recall(instrument=token, facts=facts)
+
+# 2. Decide with your own logic, then record it. Skips are recorded too.
+action = "skip" if mem.decision_hint == "skip" else "buy"
+prior.record(action, instrument=token, facts=facts, recall=mem,
+             size_usd=50, kind="spot", reasoning="why the agent did this",
+             synthetic=True)
+
+prior.close()
 ```
+
+### See the audit catch a leak
 
 ```bash
-tracemind list episodes
-tracemind read episodes <id>
+python examples/prior_local.py
 ```
 
-`point_in_time_filter(items, decision_time)` drops any item whose `outcome_known_time` is missing or after `decision_time`. `decide` applies that filter to retrieved facts before a skill can match them.
+It records a Case, recalls it, then sneaks in a rule from the future. The replay audit catches it and names the rule.
 
-Fixtures live in `tests/fixtures/`. They are marked `synthetic=True` and `mint` is `"fixture"`. They are not a cohort. `write_episode` refuses them unless `allow_synthetic=True`.
+---
 
-Real episodes are written only from a CoinGecko pull and Solana RPC chain events. This tree does not contain any. A screen that shows CoinGecko numbers must say "Data by Coingecko API".
+## SDK reference
 
-## Prior
+| Call | What it does | Guarantee |
+|---|---|---|
+| `Prior.local(path, agent_id=...)` | Open a local SQLite memory | One file, no server |
+| `prior.recall(instrument, facts, as_of=None, subject=None, k=5)` | Rules, playbooks, similar Cases and a hint, as of `as_of` (default now) | Times out at **300 ms** and returns an empty `degraded` result instead of raising |
+| `prior.record(action, instrument, facts, recall, reasoning, size_usd, kind, subject)` | Save a decision as a Case | Returns in under **50 ms**. If the store is down the Case is spilled to disk and retried. Never raises into your loop unless `strict=True` |
+| `prior.flush()` | Retry anything spilled | |
+| `prior.replay(case_id)` | Deterministic replay and lookahead audit | Same inputs, same answer, every time |
+| `prior.cases.list(...)`, `prior.cases.get(id)` | Read Cases as of a time | Goes through `visible_at` |
 
-`Prior.local(path)` records a case, recalls only what was knowable at a cutoff, and replays the decision with a lookahead audit. It advises. It does not decide, and it does not place trades.
+`kind` is `spot`, `prediction` or `perp`. `action` is one of `buy`, `sell`, `skip`, `bet_yes`, `bet_no`, `open_long`, `open_short` or `close`.
+
+A hosted client (`Prior(api_key=...)`) is in the SDK and will point at the `/v1` API once that lands.
+
+---
+
+## CLI reference
+
+```bash
+export PRIOR_DB=./prior.db
+export PRIOR_AGENT_ID=ag_demo
+
+python -m prior.cli cases list --since 7d
+python -m prior.cli cases list --outcome loss --as-of 2026-11-30
+python -m prior.cli cases show <case_id>
+python -m prior.cli recall --facts facts.json --as-of 2026-11-30
+python -m prior.cli replay <case_id> --audit
+python -m prior.cli leak-test
+```
+
+- After `pip install -e .`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.
+- Add `--json` to any command for scripts.
+- `leak-test` runs the time-honesty checks against the Cases in your database and exits non-zero on failure. An empty database doesn't count as a pass.
+
+---
+
+## Check-backs and outcomes
+
+Check-backs are created the moment a Case is recorded, **including skips**.
+
+| Market | Check-backs | The one that settles it |
+|---|---|---|
+| Spot | 1h · 6h · 24h · 7d | 24h |
+| Perp | 1h · 6h · 24h · close | close (or liquidation) |
+| Prediction | resolution, polled hourly for up to 30 days | resolution |
+
+A failed read retries three times (60s, 5m, 15m), then stays `failed` until retried by hand. Every check-back writes a new outcome version. Old ones are never changed.
+
+| Label | Meaning |
+|---|---|
+| `win` / `loss` / `flat` | A trade that made, lost or roughly broke even |
+| `dump_avoided` | A skip, and the price fell more than 50% within 24h |
+| `runner_missed` | A skip, and the price more than doubled within 24h |
+| `rug` | Liquidity pulled or price went to zero |
+| `resolved_yes` / `resolved_no` | A prediction market settled |
+
+**Scored fairly.** Each outcome is compared with a benchmark over the same window (SOL for spot, the market's own price for prediction), giving `excess_return_pct`. A trade that lost 10% while the market lost 20% did *better* than the market, and Prior won't learn a "don't" from it. Prediction bets also get a **Brier score**, so you can see whether the agent's probabilities are honest.
+
+---
+
+## How Prior learns
+
+Consolidation reads settled Cases (only those whose outcome was known by the time it runs) and **proposes** new rule and playbook versions. It never promotes on its own.
+
+- **Evidence or nothing.** A proposal lists the Cases behind it, and its condition must actually match them. A draft whose text doesn't match its own condition is rejected.
+- **No noise rules.** Candidate rules go through a Benjamini-Hochberg false-discovery check, so random streaks don't become rules.
+- **Not too cautious.** If a skip rule has missed more runners than dumps it avoided over the last 30 days, Prior proposes a looser version.
+- **Excess return, not raw PnL.** Rules are learned from how a decision did *against the benchmark*.
+- **Kill switch.** Every rule carries `pause_if: rolling_30d_edge < 0 or ci95.high < 0`, so a rule that stops paying for itself gets paused. (The automatic pause is being wired in now.)
+- **Missing facts never match.** If the agent didn't have a fact, no rule that needs it can fire.
+
+---
+
+## Evals
+
+Does memory actually help? Prior answers that with a **walk-forward eval** over a frozen list of Cases. It uses one decision function, and the arms differ only in what memory they're allowed to see.
+
+| Arm | Sees |
+|---|---|
+| `no_memory` | Nothing. A fixed checklist only (mint and freeze authority, thin liquidity, token age) |
+| `prior` | Rule versions and settled outcomes with `known_at <= decided_at` |
+| `shuffled` | The same amount of memory, scrambled. A control: if this does as well as `prior`, the memory isn't the reason |
+
+The report lists every decision where the arms disagree, with the real outcome beside it. It doesn't name a winner for you.
+
+---
+
+## Venues and adapters
+
+Adapters wrap **your** function. They read quotes and results and attach the execution to the Case. They never sign.
+
+| Venue | Market | Status | How outcomes are checked |
+|---|---|---|---|
+| **Jupiter** | Spot swaps, Solana memecoins | Built | CoinGecko on-chain token price by mint |
+| **Jupiter Predict** | Prediction markets, YES / NO | In progress | Market resolution |
+| **Phoenix** | Perps | Stretch goal | Phoenix market data and funding |
+| **Custom** | Any function you wrap | Built | A price function you supply |
 
 ```python
-from prior import Prior
+from prior.adapters import jupiter
 
-prior = Prior.local("./prior.db")
+swap = jupiter.wrap(my_swap_fn)   # your function, your signer
 ```
 
-`python examples/prior_local.py` records a synthetic case, recalls it, seeds a rule whose `known_at` is after the decision, and exits only if that replay audit fails. `python -m prior replay CASE --audit --db ./prior.db` prints an audit and exits non-zero when it fails.
+The wrapper records quote, fill, slippage, fees and the transaction signature. A failed swap is stored as `failed` and the original error is re-raised.
+
+Spot prices: Data by CoinGecko API.
+
+---
+
+## Safety
+
+- **No keys, ever.** Adapters refuse to store anything that looks like a private key or keypair (`KeypairRefusal`).
+- **Append-only.** The database blocks `UPDATE` and `DELETE` on Cases, outcomes and rule versions.
+- **Human in the loop.** Rules are proposed, not promoted, until you say so.
+- **Never in your way.** A slow or broken Prior can't stall or crash your trading loop.
+
+---
+
+## Status
+
+Prior is being built in the open for the Solana **Perps and Prediction** hackathon. Submissions close Tue 8 Dec 2026.
+
+| Piece | What it does | State |
+|---|---|---|
+| Store and replay audit | Append-only SQLite, `visible_at(T)`, lookahead audit, leak sweep | ✅ Merged · #6 |
+| SDK and CLI | Non-blocking record, safe recall, replay, leak-test | ✅ Merged · #11 |
+| Adapters | Jupiter and custom swap wrap, never signs | 🟡 In review · #8 |
+| Check-back and settle | Check-backs for every Case, outcome versions, CoinGecko price | 🟡 In review · #9 |
+| Consolidation | Proposes rules and playbooks, too-cautious loop, FDR | 🟡 In review · #12 |
+| Walk-forward eval | `no_memory` vs `prior` vs `shuffled` | 🟡 In review · #10 |
+| Console client | Typed reads for the dashboard | 🟡 In review · #7 |
+| One shared model package | Every service on `prior.core` | 🔜 Next |
+| REST API and keys | `/v1` server, scoped `pr_live_` / `pr_test_` keys | 🔜 Next |
+| Check-back runner | Settles due Cases on a schedule | 🔜 Next |
+| Jupiter Predict adapter | Markets, bets, resolution | 🔜 Next |
+| Console | Cases, Memory, Replay, Evals, Keys | 🎨 Designed, wiring next |
+| MCP server | `prior_recall`, `prior_record_case` for Claude, Cursor, Codex | Planned |
+
+The older `tracemind/` package (episodes and a fixed checklist) is frozen. New work goes in `prior/`.
+
+---
+
+## Repo layout
+
+```
+prior/
+  core/        models, the visible_at time gate, condition logic
+  store/       SQLite store with append-only triggers
+  services/    checkback, settle, consolidate, evals
+  adapters/    jupiter, custom, prices/coingecko
+  sdk/         Prior client: local and hosted, queue, disk spill
+  cli/         python -m prior.cli
+  recall.py    recall as of a cutoff
+  replay.py    deterministic replay and lookahead audit
+console/       typed client for the dashboard
+examples/      prior_local.py: record, recall, then fail an audit on purpose
+docs/          technical spec and brand assets
+tests/         leak, append-only, replay, check-back, consolidation, eval
+tracemind/     legacy, frozen
+```
+
+---
+
 
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v
+pip install pytest
+python -m pytest -q
 ```
+
+What the important ones prove:
+
+| Test | Proves |
+|---|---|
+| Leak sweep | Across 50 random cutoffs, no read returns anything from after the cutoff |
+| Replay | 100 replays match their stored recall exactly, and a seeded future rule fails the audit |
+| Append-only | `UPDATE` and `DELETE` are refused, including replace |
+| Skip check-back | A skip gets check-backs and can settle as `dump_avoided` or `runner_missed` |
+| Too-cautious | A skip rule that misses runners gets a looser proposal |
+| Missing facts | A rule needing a fact the agent didn't have doesn't match, and nothing crashes |
+| Non-blocking SDK | With the store down, `record` returns in under 50 ms and the Case lands later |
+
+---
+
+## FAQ
+
+**Is this a trading bot?**
+No. Prior is memory for a trading bot. Your agent makes the calls. Prior remembers them, checks how they went and tells the agent what it has learned.
+
+**Does it predict prices?**
+No. It learns from your agent's own track record, not from forecasting.
+
+**Why record skips?**
+Because most lessons hide there. A rule that skips everything looks safe until you count the runners it missed.
+
+**Why not just use raw PnL?**
+Raw PnL punishes the agent for market-wide moves it couldn't control. Prior scores against a benchmark so it learns from the agent's choices, not the market's mood.
+
+**What does "time-honest" really mean?**
+For any past decision you can prove which memory it used, and that all of it existed before the decision. Run `prior replay <case> --audit` and check.
+
+**Can a rule go live by itself?**
+No. Consolidation only proposes. A person promotes, and any rule can be paused or revoked at any time.
+
+**What happens if Prior is down?**
+Your agent keeps trading. `record` spills to disk and retries, and `recall` returns an empty `degraded` result.
+
+---
+
+<p align="center">
+  <a href="docs/PRIOR-TECHNICAL-SPEC.md">Read the full technical spec</a>
+</p>
+
+<p align="center"><sub>prior · the past is known, the future is open</sub></p>

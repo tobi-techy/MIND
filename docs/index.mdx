@@ -1,67 +1,222 @@
 ---
-title: "Prior"
-sidebarTitle: "Home"
-description: "Memory for trading agents. Your agent remembers every call, finds out how it went, and learns before the next one."
-mode: "wide"
+title: "Introduction"
+description: "Prior is memory and continual learning for trading agents. It records every call, checks back on how it went, learns rules, and recalls them as of the moment you decide."
+mode: "custom"
 ---
 
-<img src="/images/hero-dusk.jpg" alt="Prior. Memory for trading agents." className="rounded-lg" />
+export const SETUP_PROMPT = `# You are adding Prior to this trading agent
 
-## Memory that only knows what it knew
+Prior is memory for trading agents. Before each decision the agent asks
+what it knows (recall). After each decision, skips included, it records
+the call (record). Prior checks back later, learns rules from outcomes,
+and never returns anything that was not known at the decision time.
 
-Prior is a memory layer your trading agent calls before and after every decision. It records the call, checks back later to see how it went, turns repeated mistakes into rules, and hands those rules back next time. It never shows your agent anything it couldn't have known at that moment.
+## Install
+pip install "git+https://github.com/tobi-techy/PRIOR.git"
 
-<CardGroup cols={2}>
-  <Card title="Quickstart" icon="play" href="/get-started/quickstart">
-    Record, recall and replay your first decision in five minutes.
-  </Card>
-  <Card title="Set up with your coding agent" icon="bot" href="/get-started/coding-agents">
-    Paste one prompt into Claude Code, Cursor or Codex and it wires Prior in.
-  </Card>
-</CardGroup>
+## Wire it in
+from prior.sdk import Prior
+prior = Prior.local("./prior.db", agent_id="<agent id>")
 
-## Choose how you use Prior
+# before every decision
+mem = prior.recall(instrument={"mint": ..., "symbol": ..., "venue": ...}, facts={...})
+# if mem.decision_hint == "skip", log mem.rules and skip
+# if mem.degraded is True, carry on without memory
 
-<CardGroup cols={3}>
-  <Card title="Python SDK" img="/images/record.jpg" href="/reference/sdk">
-    Two calls in your trading loop: `recall` before, `record` after.
-  </Card>
-  <Card title="Console" img="/images/console.jpg" href="/console/tour">
-    See every case, rule and check-back. Rewind to any moment.
-  </Card>
-  <Card title="Agents and MCP" img="/images/recall.jpg" href="/agents/overview">
-    Docs your agent can read, a setup prompt and an MCP server.
-  </Card>
-</CardGroup>
+# after every decision, skips included
+prior.record(action, instrument=..., facts=..., recall=mem,
+             kind="spot", size_usd=..., reasoning="<one line>", synthetic=False)
 
-## The loop
+## Rules
+- Pass the same facts dict to recall and record. Plain numbers and strings.
+- Include price_usd and sol_price_usd in facts so the trade can settle.
+- Never pass keys, seeds or keypairs. Prior refuses them.
+- Add a test: record one case, assert prior.replay(case.id).passed is True.
+- Do not change trading logic beyond honouring decision_hint.
+`;
 
-<Steps>
-  <Step title="Record">
-    Every buy, sell, bet **or skip** becomes a Case: what the agent saw, what it did and why.
-  </Step>
-  <Step title="Check back">
-    Later, Prior looks again and settles the Case: win, loss, dump avoided, runner missed.
-  </Step>
-  <Step title="Learn">
-    Patterns across settled Cases become proposed Rules and Playbooks. You approve them.
-  </Step>
-  <Step title="Recall">
-    Before the next call, the agent asks what it knows as of now and gets a hint: `skip` or `proceed`.
-  </Step>
-</Steps>
+export const CopyPrompt = () => {
+  const [done, setDone] = React.useState(false);
+  return (
+    <button
+      onClick={() => { navigator.clipboard.writeText(SETUP_PROMPT); setDone(true); setTimeout(() => setDone(false), 1600); }}
+      className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200"
+    >
+      <Icon icon={done ? "check" : "copy"} size={15} color="currentColor" />
+      {done ? "Copied" : "Copy prompt"}
+    </button>
+  );
+};
 
-## Explore
+export const PathCard = ({ img, title, desc, href, links }) => (
+  <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-950/10 bg-white dark:border-white/10 dark:bg-zinc-900/40">
+    <a href={href} className="block overflow-hidden border-b border-zinc-950/5 dark:border-white/5">
+      <img src={img} alt="" noZoom className="m-0 block aspect-[1660/768] w-full object-cover transition duration-300 hover:scale-[1.02]" />
+    </a>
+    <div className="flex flex-1 flex-col p-6">
+      <a href={href} className="text-lg font-semibold text-zinc-950 no-underline dark:text-white">{title}</a>
+      <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{desc}</p>
+      <div className="mt-5 flex flex-col gap-2.5">
+        {links.map((l) => (
+          <a key={l.href} href={l.href} className="flex items-center gap-2.5 text-sm text-zinc-700 no-underline hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white">
+            <Icon icon={l.icon} size={15} color="currentColor" />
+            {l.label}
+          </a>
+        ))}
+      </div>
+    </div>
+  </div>
+);
 
-<CardGroup cols={3}>
-  <Card title="As of: two clocks" icon="clock" href="/concepts/as-of">Why nothing from the future can leak in.</Card>
-  <Card title="Replay audit" icon="shield-check" href="/concepts/replay">Prove what a decision knew.</Card>
-  <Card title="Check-backs" icon="timer" href="/concepts/check-backs">How outcomes get settled.</Card>
-  <Card title="How rules are learned" icon="git-branch" href="/concepts/learning">Evidence, review and the kill switch.</Card>
-  <Card title="Evals" icon="flask-conical" href="/concepts/evals">Does memory actually help?</Card>
-  <Card title="CLI" icon="terminal" href="/reference/cli">Read cases and run audits from your shell.</Card>
-</CardGroup>
+export const Feature = ({ icon, title, href }) => (
+  <a href={href} className="flex items-center gap-3 rounded-xl border border-zinc-950/10 px-4 py-3 text-sm font-medium text-zinc-800 no-underline transition hover:border-zinc-950/25 hover:bg-zinc-50 dark:border-white/10 dark:text-zinc-200 dark:hover:border-white/25 dark:hover:bg-white/5">
+    <Icon icon={icon} size={16} color="currentColor" />
+    {title}
+  </a>
+);
 
-<Note>
-Prior advises. It never signs a transaction, holds a key or places a trade. Your agent stays in control.
-</Note>
+<div className="mx-auto max-w-6xl px-6 pb-28 pt-20 lg:px-10">
+
+  <div className="grid items-center gap-12 lg:grid-cols-2">
+    <div>
+      <h1 className="text-4xl font-semibold leading-tight tracking-tight text-zinc-950 dark:text-white lg:text-5xl">
+        Memory that learns<br/>
+        <span className="text-zinc-400 dark:text-zinc-500">for trading agents.</span>
+      </h1>
+      <p className="mt-6 max-w-lg text-lg leading-relaxed text-zinc-600 dark:text-zinc-400">
+        Prior records every call your agent makes, checks back on how it went, turns mistakes into rules, and hands them back before the next trade. It never shows the agent anything it couldn't have known at the time.
+      </p>
+      <div className="mt-8 flex flex-wrap items-center gap-3">
+        <CopyPrompt />
+        <a href="/get-started/quickstart" className="inline-flex items-center rounded-lg border border-zinc-950/15 px-4 py-2.5 text-sm font-medium text-zinc-900 no-underline hover:bg-zinc-50 dark:border-white/15 dark:text-white dark:hover:bg-white/5">Read the quickstart</a>
+      </div>
+      <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-zinc-500 dark:text-zinc-400">
+        <span>Or set it up with</span>
+        <a href="/get-started/coding-agents" className="inline-flex items-center gap-1.5 text-zinc-700 no-underline dark:text-zinc-300"><Icon icon="sparkles" size={14} color="currentColor" />Claude Code</a>
+        <a href="/get-started/coding-agents" className="inline-flex items-center gap-1.5 text-zinc-700 no-underline dark:text-zinc-300"><Icon icon="mouse-pointer-2" size={14} color="currentColor" />Cursor</a>
+        <a href="/get-started/coding-agents" className="inline-flex items-center gap-1.5 text-zinc-700 no-underline dark:text-zinc-300"><Icon icon="terminal" size={14} color="currentColor" />Codex</a>
+      </div>
+    </div>
+
+    <div className="min-w-0">
+<CodeGroup>
+```markdown setup-prompt.md
+# You are adding Prior to this trading agent
+
+Prior is memory for trading agents. Before each decision the
+agent asks what it knows (recall). After each decision, skips
+included, it records the call (record). Prior checks back later,
+learns rules from outcomes, and never returns anything that was
+not known at the decision time.
+
+## What you can call
+
+| Call          | When                  | Returns                 |
+|---------------|-----------------------|-------------------------|
+| recall(...)   | before every decision | hint, rules, playbooks  |
+| record(...)   | after, skips included | a Case                  |
+| replay(id)    | in tests and audits   | proof it used the past  |
+```
+
+```python Python
+from prior.sdk import Prior
+
+prior = Prior.local("prior.db", agent_id="launch-scout")
+
+# before the trade: what do I know, as of now?
+mem = prior.recall(instrument=token, facts=facts)
+action = "skip" if mem.decision_hint == "skip" else "buy"
+
+# after: record the call, skips too
+case = prior.record(action, instrument=token, facts=facts,
+                    recall=mem, kind="spot", size_usd=50,
+                    synthetic=True)
+
+# prove it only used what was known at the time
+assert prior.replay(case.id).passed
+```
+
+```bash CLI
+export PRIOR_DB=./prior.db PRIOR_AGENT_ID=launch-scout
+
+python -m prior.cli cases list --outcome loss
+python -m prior.cli recall --facts '{"top10_holders_pct": 41}'
+python -m prior.cli replay case_8f3a21 --audit
+python -m prior.cli leak-test
+```
+</CodeGroup>
+    </div>
+  </div>
+
+  <div className="mt-28">
+    <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">Platform</p>
+    <h2 className="mt-2 text-3xl font-semibold tracking-tight text-zinc-950 dark:text-white">Choose how you use Prior</h2>
+    <p className="mt-2 text-zinc-600 dark:text-zinc-400">Start with the path that fits your agent.</p>
+    <div className="mt-10 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+      <PathCard
+        img="/images/card-sdk.jpg"
+        title="Python SDK"
+        desc="Two calls in your trading loop: recall before, record after."
+        href="/get-started/quickstart"
+        links={[
+          { icon: "circle-play", label: "Quickstart", href: "/get-started/quickstart" },
+          { icon: "layers", label: "How Prior works", href: "/concepts/the-loop" },
+          { icon: "code", label: "SDK reference", href: "/reference/sdk" },
+        ]}
+      />
+      <PathCard
+        img="/images/card-console.jpg"
+        title="Console"
+        desc="Every case, rule and check-back. Rewind to any moment."
+        href="/console/tour"
+        links={[
+          { icon: "compass", label: "Console tour", href: "/console/tour" },
+          { icon: "table", label: "Cases", href: "/console/cases" },
+          { icon: "brain", label: "Memory", href: "/console/memory" },
+        ]}
+      />
+      <PathCard
+        img="/images/card-agents.jpg"
+        title="Agents and MCP"
+        desc="Let your coding agent wire Prior in for you."
+        href="/agents/overview"
+        links={[
+          { icon: "clipboard", label: "Setup prompt", href: "/agents/setup-prompt" },
+          { icon: "file-text", label: "AGENTS.md", href: "/agents/agents-md" },
+          { icon: "plug", label: "MCP server", href: "/agents/mcp" },
+        ]}
+      />
+    </div>
+  </div>
+
+  <div className="mt-28">
+    <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">Features</p>
+    <h2 className="mt-2 text-3xl font-semibold tracking-tight text-zinc-950 dark:text-white">Explore Prior</h2>
+    <p className="mt-2 text-zinc-600 dark:text-zinc-400">Memory, time-honesty, learning and proof.</p>
+
+    <p className="mt-10 text-sm font-medium text-zinc-950 dark:text-white">Memory and recall</p>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <Feature icon="pen-line" title="Record a decision" href="/build/record" />
+      <Feature icon="search" title="Recall before you trade" href="/build/recall" />
+      <Feature icon="clock" title="As of: two clocks" href="/concepts/as-of" />
+      <Feature icon="timer" title="Check-backs" href="/concepts/check-backs" />
+      <Feature icon="users" title="Subjects" href="/build/subjects" />
+      <Feature icon="store" title="Venues" href="/build/venues" />
+    </div>
+
+    <p className="mt-8 text-sm font-medium text-zinc-950 dark:text-white">Learning and proof</p>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <Feature icon="git-branch" title="How rules are learned" href="/concepts/learning" />
+      <Feature icon="list-checks" title="Write a rule" href="/build/rules" />
+      <Feature icon="shield-check" title="Replay audit" href="/concepts/replay" />
+      <Feature icon="scale" title="Edge vs benchmark" href="/concepts/benchmark" />
+      <Feature icon="flask-conical" title="Evals" href="/concepts/evals" />
+      <Feature icon="lock" title="Safety" href="/safety" />
+    </div>
+  </div>
+
+  <div className="mt-24 rounded-2xl border border-zinc-950/10 p-6 text-sm text-zinc-600 dark:border-white/10 dark:text-zinc-400">
+    <span className="font-medium text-zinc-950 dark:text-white">Prior advises, it never trades.</span> It never signs a transaction, holds a key or places an order. Your agent stays in control. Local mode works today; the hosted API and console are in preview. See <a href="/status">what's built</a>.
+  </div>
+
+</div>

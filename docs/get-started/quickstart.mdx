@@ -1,158 +1,334 @@
 ---
 title: "Quickstart"
-description: "Install Prior, recall before a decision, record it, and prove with a replay audit that it only used past knowledge. Takes about five minutes."
-icon: "play"
+description: "Install the Prior SDK, recall before a decision, record it, teach Prior one rule, and prove with a replay audit that it only used what was known at the time."
+icon: "circle-play"
 ---
 
-**In short:** you'll run two scripts. The first records a decision with empty memory. The second teaches Prior one rule, so the same decision now comes back as `skip`.
+By the end of this page you will:
 
-<Info>
-Local mode keeps everything in one SQLite file. There's no server and no API key. You need Python 3.11 or newer.
-</Info>
+1. **Install the SDK** and open a client
+2. **Recall** what your agent knows before a decision
+3. **Record** the decision, skips included
+4. **Teach Prior one rule** and watch the same decision flip to `skip`
+5. **Rewind** memory to a past moment and **prove** nothing leaked
+6. **Drop it into your agent loop**
 
-<Steps>
-  <Step title="Install">
-    ```bash
-    git clone https://github.com/tobi-techy/PRIOR.git
-    cd PRIOR
-    python -m venv .venv && source .venv/bin/activate
-    pip install -e .
-    ```
-  </Step>
+One agent ID for everything. One file on disk. About five minutes.
 
-  <Step title="Recall, decide, record, replay">
-    Save this as `quickstart.py` and run `python quickstart.py`.
+<Note>
+Local mode works today and needs no server or key. The hosted API (`Prior(api_key=...)`) is in preview. Every snippet on this page uses local mode and was run against `main`.
+</Note>
 
-    ```python quickstart.py
-    from prior.sdk import Prior
+## Install the SDK
 
-    prior = Prior.local("./prior.db", agent_id="ag_demo")
+Prior needs Python 3.11 or newer.
 
-    token = {"mint": "MoodEng1111111111111111111111111111111111111", "symbol": "MOODENG", "venue": "jupiter"}
-    facts = {"top10_holders_pct": 41.2, "liquidity_usd": 412_000, "pool_age_min": 38}
-
-    # 1. Ask what you know, as of right now
-    mem = prior.recall(instrument=token, facts=facts)
-    print("hint:", mem.decision_hint)
-
-    # 2. Decide with your own logic, then record it (skips too)
-    action = "skip" if mem.decision_hint == "skip" else "buy"
-    case = prior.record(
-        action,
-        instrument=token,
-        facts=facts,
-        recall=mem,
-        size_usd=50,
-        kind="spot",
-        reasoning="Clean launch, small size.",
-        synthetic=True,
-    )
-    print("case:", case.id, "saved:", case.accepted)
-
-    # 3. Prove the decision only used what was known at the time
-    audit = prior.replay(case.id)
-    print("replay passed:", audit.passed)
-
-    prior.close()
-    ```
-
-    ```text Output
-    hint: proceed
-    case: case_193a76c5... saved: True
-    replay passed: True
-    ```
-
-    Memory is empty, so the hint is `proceed`.
-  </Step>
-
-  <Step title="Look at it from the shell">
-    ```bash
-    export PRIOR_DB=./prior.db PRIOR_AGENT_ID=ag_demo
-    python -m prior.cli cases list
-    python -m prior.cli leak-test
-    ```
-    `leak-test` checks that no read returns anything from after its cutoff. It should print `passed true`.
-  </Step>
-
-  <Step title="Teach it one rule">
-    Pretend the agent bought a token two days ago, it lost 48%, and you saved a rule from it. Save this as `teach.py` and run it once.
-
-    ```python teach.py
-    from datetime import datetime, timedelta, timezone
-
-    import prior as store
-    from prior import Outcome, RuleVersion
-    from prior.core.models import RuleEffect
-    from prior.sdk import Prior
-
-    now = datetime.now(timezone.utc)
-    two_days_ago = now - timedelta(days=2)
-    yesterday = now - timedelta(days=1)
-
-    # A buy from two days ago that lost money
-    client = Prior.local("./prior.db", agent_id="ag_demo")
-    old = client.record(
-        "buy",
-        instrument={"mint": "Old1111111111111111111111111111111111111111", "symbol": "OLDCOIN", "venue": "jupiter"},
-        facts={"top10_holders_pct": 55},
-        size_usd=50,
-        kind="spot",
-        seen_at=two_days_ago,
-        decided_at=two_days_ago,
-        synthetic=True,
-    )
-    client.close()
-
-    # Settle it, then save a rule that cites it as evidence
-    mem = store.Prior.local("./prior.db")
-    mem.record_outcome(Outcome(
-        case_id=old.id, version=1, label="loss", pnl_pct=-48.0,
-        settled_at=yesterday, known_at=yesterday, synthetic=True,
-    ))
-    mem.record_rule(RuleVersion(
-        id="rv_r14_v1", rule_id="R-14", handle="R-14", agent_id="ag_demo",
-        text="Skip when top-10 holders own more than 30%.",
-        condition={"all": [{"fact": "top10_holders_pct", "op": ">", "value": 30}]},
-        effect=RuleEffect(type="skip"),
-        evidence=(old.id,),
-        valid_from=yesterday, known_at=yesterday, synthetic=True,
-    ))
-    mem.close()
-    ```
-  </Step>
-
-  <Step title="Run the first script again">
-    ```bash
-    python quickstart.py
-    ```
-    ```text Output
-    hint: skip
-    case: case_de34d597... saved: True
-    replay passed: True
-    ```
-    Same token, same facts. This time R-14 matches, so the agent skips. The replay still passes, because the rule was known a day before this decision.
-  </Step>
-</Steps>
-
-## See the audit catch a leak
-
-```bash
-python examples/prior_local.py
+<CodeGroup>
+```bash pip
+pip install "git+https://github.com/tobi-techy/PRIOR.git"
 ```
 
-This example sneaks in a rule from the future. The replay audit fails and names the rule. That's the proof Prior can't cheat.
+```bash uv
+uv pip install "git+https://github.com/tobi-techy/PRIOR.git"
+```
+
+```bash Poetry
+poetry add "git+https://github.com/tobi-techy/PRIOR.git"
+```
+</CodeGroup>
+
+The PyPI package is coming. Until then, install from GitHub.
+
+## Open a client
+
+<Tabs>
+  <Tab title="Local (works today)">
+    ```python
+    from prior.sdk import Prior
+
+    prior = Prior.local("prior.db", agent_id="launch-scout", strict=True)
+    ```
+    Everything lives in one SQLite file. `strict=True` raises errors while you develop. Leave it off in production so Prior never blocks your trading loop.
+  </Tab>
+  <Tab title="API key (preview)">
+    ```python
+    import os
+    from prior.sdk import Prior
+
+    prior = Prior(api_key=os.environ["PRIOR_API_KEY"], agent_id="launch-scout")
+    ```
+    Keys look like `pr_test_...` or `pr_live_...`. Create one in the console under **API keys**. Same calls, same results.
+  </Tab>
+</Tabs>
+
+<Warning>
+Import from `prior.sdk`. `from prior import Prior` gives you the low-level store, not the client.
+</Warning>
+
+## 1. Recall before you decide
+
+Describe the token and the facts your agent is deciding on. Then ask Prior what it knows, as of right now.
+
+```python quickstart.py
+from prior.sdk import Prior
+
+prior = Prior.local("prior.db", agent_id="launch-scout", strict=True)
+
+token = {
+    "mint": "MoodEng1111111111111111111111111111111111111",
+    "symbol": "MOODENG",
+    "venue": "jupiter",
+}
+facts = {
+    "price_usd": 0.0412,
+    "sol_price_usd": 238.10,
+    "top10_holders_pct": 41.2,
+    "liquidity_usd": 412_000,
+    "pool_age_min": 38,
+}
+
+mem = prior.recall(instrument=token, facts=facts)
+print("hint:", mem.decision_hint, "| rules:", [r.handle for r in mem.rules])
+```
+
+Memory is empty, so the hint is `proceed`.
 
 <Tip>
-In a real agent you won't write rules by hand. Consolidation proposes them from settled cases and you approve them in the console. `teach.py` just shows what a rule looks like.
+Put `price_usd` and `sol_price_usd` in facts. Prior uses them later to settle the trade and to measure it against just holding SOL.
 </Tip>
+
+## 2. Record the decision
+
+Your own logic decides. Prior only advises. Record what the agent did, even when it did nothing.
+
+```python quickstart.py
+action = "skip" if mem.decision_hint == "skip" else "buy"
+
+case = prior.record(
+    action,
+    instrument=token,
+    facts=facts,
+    recall=mem,
+    kind="spot",
+    size_usd=50,
+    reasoning="Fresh pool, deep liquidity, small size.",
+    synthetic=True,
+)
+print("case:", case.id, "| accepted:", case.accepted)
+```
+
+`synthetic=True` marks test data so it never mixes with real results. Use `False` for real decisions.
+
+## 3. Prove it only used the past
+
+```python quickstart.py
+audit = prior.replay(case.id)
+print("replay passed:", audit.passed, "| max_known_at:", audit.max_known_at)
+prior.close()
+```
+
+Run it:
+
+```bash
+python quickstart.py
+```
+
+```text Output
+hint: proceed | rules: []
+case: case_69bffc85... | accepted: True
+replay passed: True | max_known_at: 2026-12-03 22:36:38+00:00
+```
+
+The replay rebuilt memory at the decision's cutoff and checked that nothing it touched was known later. That's the proof your backtests and live results are honest.
+
+## 4. Teach Prior one rule
+
+In production, rules come from check-backs and consolidation, and you approve them in the console. Here you'll write one by hand so you can see the loop close.
+
+The story: two days ago the agent bought a token with concentrated holders. It lost 48%. Yesterday that loss became rule R-14.
+
+```python teach.py
+from datetime import datetime, timedelta, timezone
+
+import prior as store
+from prior import Outcome, RuleVersion
+from prior.core.models import RuleEffect
+from prior.sdk import Prior
+
+now = datetime.now(timezone.utc)
+two_days_ago, yesterday = now - timedelta(days=2), now - timedelta(days=1)
+
+# A buy from two days ago
+sdk = Prior.local("prior.db", agent_id="launch-scout", strict=True)
+old = sdk.record(
+    "buy",
+    instrument={"mint": "Old1111111111111111111111111111111111111111", "symbol": "OLDCOIN", "venue": "jupiter"},
+    facts={"price_usd": 0.02, "top10_holders_pct": 55},
+    kind="spot",
+    size_usd=50,
+    seen_at=two_days_ago,
+    decided_at=two_days_ago,
+    synthetic=True,
+)
+sdk.close()
+
+# It settled as a loss, and the loss became a rule
+mem = store.Prior.local("prior.db")
+mem.record_outcome(Outcome(
+    case_id=old.id, version=1, label="loss", pnl_pct=-48.0,
+    settled_at=yesterday, known_at=yesterday, synthetic=True,
+))
+mem.record_rule(RuleVersion(
+    id="rv_r14_v1", rule_id="R-14", handle="R-14", agent_id="launch-scout",
+    text="Skip when top-10 holders own more than 30%.",
+    condition={"all": [{"fact": "top10_holders_pct", "op": ">", "value": 30}]},
+    effect=RuleEffect(type="skip"),
+    evidence=(old.id,),
+    valid_from=yesterday, known_at=yesterday, synthetic=True,
+))
+mem.close()
+print("taught R-14 from", old.id)
+```
+
+Run it, then run the quickstart again:
+
+```bash
+python teach.py && python quickstart.py
+```
+
+```text Output
+taught R-14 from case_fe0dc768...
+hint: skip | rules: ['R-14']
+case: case_ad4d8db2... | accepted: True
+replay passed: True | max_known_at: 2026-12-03 22:36:49+00:00
+```
+
+Same token, same facts. This time R-14 matches and the agent skips. The replay still passes, because R-14 was known a day before this decision.
+
+## 5. Rewind memory
+
+Ask the same question as it would have been answered three days ago, before R-14 existed.
+
+```python rewind.py
+from datetime import datetime, timedelta, timezone
+from prior.sdk import Prior
+
+prior = Prior.local("prior.db", agent_id="launch-scout")
+three_days_ago = datetime.now(timezone.utc) - timedelta(days=3)
+
+mem = prior.recall(
+    instrument={"mint": "MoodEng1111111111111111111111111111111111111", "symbol": "MOODENG", "venue": "jupiter"},
+    facts={"top10_holders_pct": 41.2},
+    as_of=three_days_ago,
+)
+print("hint as of 3 days ago:", mem.decision_hint)
+prior.close()
+```
+
+```text Output
+hint as of 3 days ago: proceed
+```
+
+Every read takes `as_of`. That's how backtests stay honest: a decision on 1 December only ever sees what Prior knew on 1 December.
+
+## 6. Put it in your agent loop
+
+The pattern is the same wherever your agent runs: **recall** before, decide with your own logic, **record** after.
+
+```python agent.py
+from prior.sdk import Prior
+
+prior = Prior.local("prior.db", agent_id="launch-scout")
+
+
+def scan():
+    """Your scanner. Returns tokens with the facts you decide on."""
+    return [
+        ({"mint": "MoodEng1111111111111111111111111111111111111", "symbol": "MOODENG", "venue": "jupiter"},
+         {"price_usd": 0.0412, "sol_price_usd": 238.10, "top10_holders_pct": 41.2, "liquidity_usd": 412_000}),
+        ({"mint": "Wif11111111111111111111111111111111111111111", "symbol": "WIF", "venue": "jupiter"},
+         {"price_usd": 1.92, "sol_price_usd": 238.10, "top10_holders_pct": 18.0, "liquidity_usd": 2_300_000}),
+    ]
+
+
+def my_strategy(facts):
+    """Your own logic. Prior never replaces it."""
+    return "buy" if facts["liquidity_usd"] > 250_000 else "skip"
+
+
+for token, facts in scan():
+    mem = prior.recall(instrument=token, facts=facts)          # what do I know, as of now?
+    action = my_strategy(facts)
+    if mem.decision_hint == "skip":                            # honour what memory learned
+        action = "skip"
+    # place the trade with your own keys here
+    prior.record(action, instrument=token, facts=facts, recall=mem,
+                 kind="spot", size_usd=50,
+                 reasoning=f"hint={mem.decision_hint} rules={[r.handle for r in mem.rules]}",
+                 synthetic=True)
+    print(token["symbol"], action, [r.handle for r in mem.rules])
+
+prior.close()
+```
+
+```text Output
+MOODENG skip ['R-14']
+WIF buy []
+```
+
+### Look at it from the shell
+
+```bash
+export PRIOR_DB=./prior.db PRIOR_AGENT_ID=launch-scout
+python -m prior.cli cases list
+python -m prior.cli leak-test
+```
+
+```text Output
+case_fe0dc768...   buy    OLDCOIN   2026-12-01T22:36   loss
+case_ad4d8db2...   skip   MOODENG   2026-12-03T22:36   -
+case_7689e6db...   buy    WIF       2026-12-03T22:38   -
+passed            true
+violations        0
+```
+
+## Mental model
+
+```text
+  BEFORE                        AFTER                         LATER
+  ──────                        ─────                         ─────
+  recall(facts, as_of)    →     record(action, facts)   →     check back at 1h, 6h, 24h, 7d
+     │                             │                              │
+     ▼                             ▼                              ▼
+  hint + rules              a Case (skips too)              outcome vs SOL
+     ▲                                                            │
+     └──────────── rules you approve  ◄──── consolidation ◄───────┘
+```
 
 ## Common mistakes
 
-- **Leaving out `synthetic`.** Local mode requires it. Use `True` for test data and `False` for real trades.
-- **Backdating `decided_at` but not `seen_at`.** `seen_at` defaults to now, and it must be at or before `decided_at`. Pass both.
-- **Not checking `accepted`.** `record` never raises by default. If `accepted` is `False`, read `error`, or pass `strict=True` while you develop.
+<AccordionGroup>
+  <Accordion title="Leaving out synthetic">
+    Local mode requires it. Use `True` for test data and `False` for real trades, so the two never mix.
+  </Accordion>
+  <Accordion title="Backdating decided_at but not seen_at">
+    `seen_at` defaults to now and must be at or before `decided_at`. When you record a past decision, pass both.
+  </Accordion>
+  <Accordion title="Not checking accepted">
+    `record` never raises by default, so it can't crash your loop. If `case.accepted` is `False`, read `case.error`, or pass `strict=True` while you develop.
+  </Accordion>
+  <Accordion title="Different facts in recall and record">
+    Pass the same `facts` dict to both. Replay compares them, and rules match on them.
+  </Accordion>
+</AccordionGroup>
 
-<CardGroup cols={2}>
-  <Card title="Record a decision" icon="arrow-right" href="/build/record">Every field, and why skips matter.</Card>
-  <Card title="Two clocks and as-of" icon="arrow-right" href="/concepts/as-of">Why the replay passed.</Card>
+## Where next
+
+<CardGroup cols={3}>
+  <Card title="Record a decision" icon="pen-line" href="/build/record">Every field, and why skips matter.</Card>
+  <Card title="Recall" icon="search" href="/build/recall">Hints, rules, playbooks and degraded mode.</Card>
+  <Card title="Two clocks and as-of" icon="clock" href="/concepts/as-of">Why the replay passed.</Card>
+  <Card title="Check-backs" icon="timer" href="/concepts/check-backs">How trades settle on their own.</Card>
+  <Card title="How rules are learned" icon="git-branch" href="/concepts/learning">From losses to approved rules.</Card>
+  <Card title="Set up with a coding agent" icon="sparkles" href="/get-started/coding-agents">One prompt, wired in.</Card>
 </CardGroup>

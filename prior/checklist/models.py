@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, ValidationInfo, field_validator, model_validator
 from pydantic.functional_validators import BeforeValidator
 
-from tracemind.time import as_utc, format_utc, parse_utc
+from prior.checklist.time import as_utc, format_utc, parse_utc
 
 OUTCOME_LABELS = ("rug", "loss", "survivor", "pending")
 

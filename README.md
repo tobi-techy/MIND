@@ -373,7 +373,7 @@ Prior is being built in the open for the Solana **Perps and Prediction** hackath
 | Console | Cases, Memory, Replay, Evals, Keys | 🎨 Designed, wiring next |
 | MCP server | `prior_recall`, `prior_record_case` for Claude, Cursor, Codex | Planned |
 
-The older `tracemind/` package (episodes and a fixed checklist) is frozen. New work goes in `prior/`.
+The older checklist now imports as `prior.checklist`. It is frozen. New work goes in the rest of `prior/`.
 
 ---
 
@@ -393,7 +393,7 @@ console/       typed client for the dashboard
 examples/      prior_local.py: record, recall, then fail an audit on purpose
 docs/          technical spec and brand assets
 tests/         leak, append-only, replay, check-back, consolidation, eval
-tracemind/     legacy, frozen
+prior/checklist/  frozen checklist, formerly tracemind
 ```
 
 ---

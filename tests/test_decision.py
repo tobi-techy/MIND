@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
 
-from tracemind import decide
-from tracemind.models import Clause, Context, Decision, Fact, Skill
+from prior.checklist import decide
+from prior.checklist.models import Clause, Context, Decision, Fact, Skill
 
 T0 = datetime(2025, 6, 1, tzinfo=timezone.utc)
 

@@ -9,6 +9,7 @@ from prior.services.checkback import PRIMARY_HORIZON
 
 _DUMP = 0.50
 _RUNNER = 2.0
+_FLAT_BAND = 0.01
 
 
 class NotSettleable(Exception):
@@ -67,7 +68,10 @@ def settle_from_readings(
             pnl_pct = -pnl_pct
     counterfactual = None
     if case.action == "skip" and entry is not None and exit_price is not None and entry > 0:
-        counterfactual = (exit_price - entry) / entry * 100.0
+        move = (exit_price - entry) / entry
+        notional = case.size.quote_amount if case.size is not None else None
+        if notional is not None:
+            counterfactual = notional * move
     settled_at = as_utc(primary_reading.due_at)
     if known_at < settled_at:
         raise NotSettleable("known_at cannot be earlier than the horizon")
@@ -144,8 +148,8 @@ def _label(case: Case, primary: CheckBack, path: dict[str, float]) -> str:
     signed = (exit_price - entry) / entry
     if case.action in {"sell", "open_short", "close"}:
         signed = -signed
+    if abs(signed) < _FLAT_BAND:
+        return "flat"
     if signed > 0:
         return "win"
-    if signed < 0:
-        return "loss"
-    return "flat"
+    return "loss"

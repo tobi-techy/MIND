@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from tracemind import SkillLoadError, load_skill
+from prior.checklist import SkillLoadError, load_skill
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "tests" / "fixtures" / "skills"

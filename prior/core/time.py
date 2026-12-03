@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from tracemind.time import as_utc, format_utc, parse_utc
+from prior.checklist.time import as_utc, format_utc, parse_utc
 
 __all__ = ["ExcludedAsFuture", "VisibleAt", "as_utc", "format_utc", "parse_utc", "visible_at"]
 

@@ -23,7 +23,7 @@ from prior.store.sqlite import Store
 from pydantic import TypeAdapter
 
 WHEN = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
-LATER = WHEN + timedelta(days=8)
+LATER = WHEN + timedelta(hours=24, seconds=30)
 
 
 class FixedPrices:
@@ -138,7 +138,7 @@ class OnePackageTests(unittest.TestCase):
                 rule_id="rule_round",
                 handle="R-round",
                 agent_id="ag_fixture",
-                condition={"all": [{"fact": "price_usd", "op": ">", "value": 0}]},
+                condition={"all": [{"fact": "top10_holders_pct", "op": ">=", "value": 60}]},
                 effect=RuleEffect(type="skip"),
                 text="Synthetic rule.",
                 evidence=(receipt.id,),

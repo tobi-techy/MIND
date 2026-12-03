@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tracemind.models import Skill
+from prior.checklist.models import Skill
 
 _FENCE = re.compile(
     r"^[ \t]*```(?:json|tracemind-skill)[^\n]*\n(.*?)^[ \t]*```[ \t]*$",

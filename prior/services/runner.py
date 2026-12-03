@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import uuid4
 
@@ -51,17 +51,30 @@ def run_due(
     now: datetime,
     spot: SpotPriceSource | None = None,
     resolution: ResolutionSource | None = None,
+    clock=None,
 ) -> RunResult:
-    clock = as_utc(now)
+    started = as_utc(now)
+    read_clock = clock or (lambda: started)
     ran = settled = failed = skipped = 0
-    for checkback in store.due_checkbacks(clock):
+    due = store.due_checkbacks(started)
+    selected, missed = _one_horizon_each(store, due)
+    for checkback in missed:
+        _fail(
+            store,
+            checkback,
+            _sample(read_clock, checkback),
+            "missed window; live price is not a historical candle",
+            terminal=True,
+        )
+        failed += 1
+    for checkback in selected:
         case = store.decision_record(checkback.case_id)
         if case.kind == "spot":
             if spot is None:
                 skipped += 1
                 continue
             ran += 1
-            if _read_spot(store, case_id=case.id, checkback=checkback, spot=spot, now=clock):
+            if _read_spot(store, case_id=case.id, checkback=checkback, spot=spot, clock=read_clock):
                 settled += 1
             else:
                 failed += 1
@@ -71,7 +84,7 @@ def run_due(
                 skipped += 1
                 continue
             ran += 1
-            if _read_resolution(store, case, checkback, resolution, clock):
+            if _read_resolution(store, case, checkback, resolution, read_clock):
                 settled += 1
             else:
                 failed += 1
@@ -80,18 +93,51 @@ def run_due(
     return RunResult(ran=ran, settled=settled, failed=failed, skipped=skipped)
 
 
-def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: SpotPriceSource, now: datetime) -> bool:
+def _one_horizon_each(store: CaseStore, due: tuple[CheckBack, ...]) -> tuple[list[CheckBack], list[CheckBack]]:
+    grouped: dict[str, list[CheckBack]] = {}
+    for item in due:
+        grouped.setdefault(item.case_id, []).append(item)
+    selected: list[CheckBack] = []
+    missed: list[CheckBack] = []
+    for case_id, items in grouped.items():
+        if len(items) == 1:
+            selected.append(items[0])
+            continue
+        case = store.decision_record(case_id)
+        from prior.services.checkback import PRIMARY_HORIZON
+
+        primary = "24h" if case.action == "skip" and case.kind != "prediction" else PRIMARY_HORIZON[case.kind]
+        keep = next((item for item in items if item.horizon == primary), max(items, key=lambda item: item.due_at))
+        selected.append(keep)
+        missed.extend(item for item in items if item.id != keep.id)
+    return selected, missed
+
+
+def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: SpotPriceSource, clock) -> bool:
     case = store.decision_record(case_id)
     try:
         quote = spot.fetch_spot_price(chain=case.instrument.chain, mint=case.instrument.mint)
         sol = spot.fetch_spot_price(chain="solana", mint=SOL_MINT)
     except Exception as exc:
-        _fail(store, checkback, now, str(exc) or type(exc).__name__)
+        _fail(store, checkback, _sample(clock, checkback), str(exc) or type(exc).__name__)
         return False
-    read_at = _read_clock(now, checkback)
+    read_at = _sample(clock, checkback)
     price = quote.price_usd
-    if quote.dead and price is None:
-        price = 0.0
+    late = read_at > as_utc(checkback.due_at) + timedelta(seconds=60)
+    if late:
+        fetch_candle = getattr(spot, "fetch_candle", None)
+        candle = None
+        if fetch_candle is not None:
+            candle = fetch_candle(
+                chain=case.instrument.chain,
+                mint=case.instrument.mint,
+                due_at=checkback.due_at,
+                horizon=checkback.horizon,
+            )
+        if candle is None:
+            _fail(store, checkback, read_at, "late; no candle at due_at", terminal=True)
+            return False
+        price = candle
     if price is None:
         _fail(store, checkback, read_at, "price source returned no price")
         return False
@@ -107,22 +153,25 @@ def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: Sp
     return True
 
 
-def _read_resolution(store: CaseStore, case, checkback: CheckBack, resolution: ResolutionSource, now: datetime) -> bool:
+def _read_resolution(store: CaseStore, case, checkback: CheckBack, resolution: ResolutionSource, clock) -> bool:
     try:
         quote = resolution.fetch_resolution(market_id=case.instrument.market_id or "")
     except Exception as exc:
-        _fail(store, checkback, now, str(exc) or type(exc).__name__)
+        _fail(store, checkback, _sample(clock, checkback), str(exc) or type(exc).__name__)
         return False
-    read_at = _read_clock(now, checkback)
+    read_at = _sample(clock, checkback)
     if not quote.resolved or quote.outcome not in {"yes", "no"}:
-        _fail(store, checkback, read_at, "market is not resolved")
+        if checkback.event_at is not None and read_at >= as_utc(checkback.event_at):
+            _fail(store, checkback, read_at, "resolution window ended", terminal=True)
+            return False
+        _defer(store, checkback, read_at)
         return False
     _succeed(store, checkback, read_at, resolution=quote.outcome, source=quote.source)
     return True
 
 
-def _read_clock(now: datetime, checkback: CheckBack) -> datetime:
-    read_at = as_utc(now)
+def _sample(clock, checkback: CheckBack) -> datetime:
+    read_at = as_utc(clock())
     if read_at < as_utc(checkback.due_at):
         raise PriorError("time_order_violation", "check-back read is before due_at", field="known_at")
     return read_at
@@ -156,14 +205,37 @@ def _succeed(
         resolution=resolution,  # type: ignore[arg-type]
         source=source,
         synthetic=checkback.synthetic,
+        late=read_at > as_utc(checkback.due_at) + timedelta(seconds=60),
     )
     store.append_checkback_reading(reading)
-    _append_outcome(store, checkback.case_id)
+    try:
+        _append_outcome(store, checkback.case_id, read_at)
+    except Exception:
+        return
 
 
-def _fail(store: CaseStore, checkback: CheckBack, read_at: datetime, error: str) -> None:
+def _defer(store: CaseStore, checkback: CheckBack, read_at: datetime) -> None:
+    from datetime import timedelta
+
+    reading = CheckBackReading(
+        id=f"cbr_{uuid4().hex}",
+        checkback_id=checkback.id,
+        case_id=checkback.case_id,
+        horizon=checkback.horizon,
+        due_at=checkback.due_at,
+        status="failed",
+        known_at=read_at,
+        attempts=1,
+        error="market is not resolved",
+        next_retry_at=read_at + timedelta(hours=1),
+        synthetic=checkback.synthetic,
+    )
+    store.append_checkback_reading(reading)
+
+
+def _fail(store: CaseStore, checkback: CheckBack, read_at: datetime, error: str, *, terminal: bool = False) -> None:
     previous = store.checkback_readings(checkback.id)
-    attempts = len(previous) + 1
+    attempts = MAX_ATTEMPTS if terminal else len(previous) + 1
     retry = None
     if attempts < MAX_ATTEMPTS:
         retry = read_at + RETRY_BACKOFF[min(attempts - 1, len(RETRY_BACKOFF) - 1)]
@@ -178,13 +250,21 @@ def _fail(store: CaseStore, checkback: CheckBack, read_at: datetime, error: str)
         attempts=attempts,
         error=error,
         next_retry_at=retry,
+        late=error.startswith("late"),
         synthetic=checkback.synthetic,
     )
     store.append_checkback_reading(reading)
 
 
-def _append_outcome(store: CaseStore, case_id: str) -> None:
-    case = store.decision_record(case_id)
+def _settlement_case(store: CaseStore, case_id: str, as_of: datetime):
+    for case in store.cases(as_of):
+        if case.id == case_id:
+            return case
+    return store.decision_record(case_id)
+
+
+def _append_outcome(store: CaseStore, case_id: str, read_at: datetime | None = None) -> None:
+    case = _settlement_case(store, case_id, read_at) if read_at is not None else store.decision_record(case_id)
     readings = tuple(
         row
         for checkback in store.case_checkbacks(case_id)

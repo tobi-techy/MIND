@@ -207,6 +207,7 @@ class CheckBackReading(PriorModel):
     source: str | None = None
     error: str | None = None
     next_retry_at: UtcDateTime | None = None
+    late: bool = False
     synthetic: bool = False
 
 
@@ -316,6 +317,7 @@ class RecallResult(PriorModel):
     similar_cases: tuple[dict[str, Any], ...] = ()
     retrieved: tuple[RetrievedItem, ...] = ()
     max_known_at: UtcDateTime | None = None
+    degraded: bool = False
 
 
 class TouchedObject(PriorModel):

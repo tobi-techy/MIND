@@ -79,6 +79,25 @@ class CoinGeckoOnchainPrice:
             raise PriceSourceError(response.status)
         return parse_token_price(response.body, mint)
 
+    def fetch_candle(self, *, chain: str, mint: str, due_at, horizon: str) -> float | None:
+        """Close of the hour candle that ended at or before due_at. None if the source has no such bar."""
+
+        from datetime import datetime
+
+        if not isinstance(due_at, datetime):
+            return None
+        network = NETWORK_IDS.get(chain, chain)
+        before = int(due_at.timestamp())
+        url = (
+            f"{_base(self._tier)}/onchain/networks/{parse.quote(network, safe='')}"
+            f"/tokens/{parse.quote(mint, safe='')}/ohlcv/hour"
+            f"?aggregate=1&limit=6&currency=usd&before_timestamp={before}"
+        )
+        response = self._transport(HttpRequest(url=url, headers=_headers(self._tier, self._api_key)))
+        if response.status != 200:
+            return None
+        return candle_close_before(response.body, before)
+
 
 def token_price_url(base: str, network: str, mint: str) -> str:
     path = (
@@ -89,6 +108,30 @@ def token_price_url(base: str, network: str, mint: str) -> str:
         {"include_total_reserve_in_usd": "true", "include_inactive_source": "true"}
     )
     return f"{path}?{query}"
+
+
+def candle_close_before(body: str, due_epoch: int) -> float | None:
+    """Close of an hour bar that ended at or before due_epoch. A bar that still contains due_epoch is lookahead."""
+
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    attributes = data.get("attributes") if isinstance(data, dict) else None
+    rows = attributes.get("ohlcv_list") if isinstance(attributes, dict) else None
+    if not isinstance(rows, list):
+        return None
+    closed: list[tuple[int, float]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 5:
+            continue
+        start = int(row[0])
+        if start + 3600 <= due_epoch:
+            closed.append((start, float(row[4])))
+    if not closed:
+        return None
+    return max(closed)[1]
 
 
 def parse_token_price(body: str, mint: str) -> SpotPrice:

@@ -3,8 +3,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from tracemind import retrieve
-from tracemind.models import MemoryFact
+from prior.checklist import retrieve
+from prior.checklist.models import MemoryFact
 
 ROOT = Path(__file__).resolve().parents[1]
 ITEMS = ROOT / "tests" / "fixtures" / "memory-items.json"

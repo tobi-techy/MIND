@@ -19,7 +19,7 @@ def run(*args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
     return subprocess.run(
-        [sys.executable, "-m", "tracemind", *args],
+        [sys.executable, "-m", "prior.checklist", *args],
         cwd=ROOT,
         check=False,
         capture_output=True,

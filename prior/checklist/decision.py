@@ -9,9 +9,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Sequence
 
-from tracemind.filter import point_in_time_filter
-from tracemind.models import Clause, Context, Decision, Skill
-from tracemind.time import as_utc, parse_utc
+from prior.checklist.filter import point_in_time_filter
+from prior.checklist.models import Clause, Context, Decision, Skill
+from prior.checklist.time import as_utc, parse_utc
 
 log = logging.getLogger(__name__)
 

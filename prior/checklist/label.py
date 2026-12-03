@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Sequence
 
-from tracemind.time import as_utc
+from prior.checklist.time import as_utc
 
 OUTCOME_WINDOW_DAYS = 30
 MINT_DUMP_RUG_FRACTION = 0.80

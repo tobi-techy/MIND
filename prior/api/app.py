@@ -123,8 +123,8 @@ def _get(store: Store, request: Request, route: str, agent_id: str) -> JSONRespo
         rows = [item.model_dump(mode="json") for item in store.list_keys(as_of) if item.agent_id == agent_id]
         return _page(rows, limit, cursor)
     if route == "/evals/latest":
-        report = store.latest_eval(as_of)
-        if report is None or report.dataset not in {None, agent_id}:
+        report = store.latest_eval(as_of, agent_id)
+        if report is None:
             return _error(404, "not_found", "no eval is visible at as_of")
         return JSONResponse(_json(report))
     parts = [part for part in route.split("/") if part]
@@ -161,11 +161,11 @@ def _post(store: Store, request: Request, route: str, key, body: dict[str, Any])
             response = _revoke_key(store, parts[1], key.agent_id)
         else:
             response = _error(404, "not_found", "unknown route")
-    if idem and response.status_code < 500:
+    if idem and response.status_code < 500 and route != "/keys":
         store.remember_idempotency(
             key.id,
             idem,
-            _hash(body),
+            _hash({"method": request.method, "route": route, "body": body}),
             response.status_code,
             response.body.decode(),
             datetime.now(timezone.utc),
@@ -221,27 +221,9 @@ def _recall(store: Store, body: dict[str, Any], key) -> JSONResponse:
         agent_id=key.agent_id,
         subject_id=body.get("subject_id") or (body.get("subject") if str(body.get("subject", "")).startswith("sub_") else None),
     )
-    rules = []
-    ignored = []
-    for item in result.rules:
-        hit = dict(item)
-        hit["known_at"] = hit["known_at"].isoformat().replace("+00:00", "Z") if hasattr(hit.get("known_at"), "isoformat") else hit.get("known_at")
-        if hit.get("matched") is True:
-            rules.append(hit)
-        else:
-            ignored.append({"type": "rule", "id": hit.get("id"), "reason": "not_matched"})
-    return JSONResponse(
-        {
-            "trace_id": result.trace_id,
-            "decision_hint": result.decision_hint,
-            "rules": rules,
-            "playbooks": [],
-            "similar_cases": [],
-            "ignored": ignored,
-            "degraded": False,
-            "cutoff": result.as_of.isoformat().replace("+00:00", "Z"),
-        }
-    )
+    dumped = result.model_dump(mode="json")
+    dumped["degraded"] = result.degraded
+    return JSONResponse(dumped)
 
 
 def _create_key(store: Store, body: dict[str, Any], key) -> JSONResponse:
@@ -273,10 +255,16 @@ def _replay(store: Store, case_id: str, agent_id: str) -> JSONResponse:
 
 
 def _promote(store: Store, rule_id: str, agent_id: str) -> JSONResponse:
+    from prior.services.consolidate import promotable
+
     current = store.get_rule(rule_id)
     if current.agent_id != agent_id:
         return _error(404, "not_found", f"no rule {rule_id}")
+    if current.status in {"replaced", "revoked"}:
+        return _error(409, "conflict", "a replaced or revoked version is not promoted")
     now = datetime.now(timezone.utc)
+    if not promotable(current.condition, now):
+        return _error(400, "invalid_request", "this condition matches every priced token", "condition")
     promoted = RuleVersion(
         id=f"{current.id}_promoted_{now.strftime('%Y%m%dT%H%M%S%f')}",
         rule_id=current.rule_id,
@@ -415,6 +403,13 @@ def _case_matches(case: Case, query) -> bool:
         return False
     if query.get("to") and case.decided_at > parse_cutoff(query.get("to")):
         return False
+    review = query.get("needs_review")
+    if review is not None:
+        if review not in {"true", "false"}:
+            raise PriorError("invalid_request", "needs_review must be true or false", field="needs_review")
+        pending = case.outcome is None or case.outcome.status == "pending" or getattr(case.outcome, "disputed", False)
+        if (review == "true") != pending:
+            return False
     return True
 
 

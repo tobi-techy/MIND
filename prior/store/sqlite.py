@@ -473,10 +473,13 @@ class Store:
         return execution
 
     def get_rule(self, rule_id: str) -> RuleVersion:
-        for rule in self._load_rules():
-            if rule.id == rule_id or rule.handle == rule_id:
-                return rule
-        raise PriorError("not_found", f"no rule {rule_id}", field="id")
+        matched = [rule for rule in self._load_rules() if rule.id == rule_id or rule.handle == rule_id]
+        if not matched:
+            raise PriorError("not_found", f"no rule {rule_id}", field="id")
+        exact = [rule for rule in matched if rule.id == rule_id]
+        if exact:
+            return exact[0]
+        return max(matched, key=lambda rule: rule.version)
 
     def record_rule_change(self, change: RuleChange) -> RuleChange:
         self._conn.execute(
@@ -581,7 +584,7 @@ class Store:
         self._conn.commit()
         return report
 
-    def latest_eval(self, as_of: datetime) -> EvalSummary | None:
+    def latest_eval(self, as_of: datetime, agent_id: str | None = None) -> EvalSummary | None:
         cutoff = as_utc(as_of)
         rows = self._conn.execute("SELECT payload, known_at FROM eval_reports").fetchall()
         visible = [
@@ -589,6 +592,8 @@ class Store:
             for row in rows
             if as_utc(datetime.fromisoformat(row["known_at"])) <= cutoff
         ]
+        if agent_id is not None:
+            visible = [item for item in visible if item.dataset in {None, agent_id}]
         if not visible:
             return None
         return max(visible, key=lambda item: item.known_at)

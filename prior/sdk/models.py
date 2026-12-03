@@ -76,6 +76,7 @@ class RecordedCase(SdkModel):
     spilled: bool = False
     accepted: bool = True
     error: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CaseSummary(SdkModel):

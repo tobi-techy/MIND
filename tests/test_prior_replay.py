@@ -106,7 +106,7 @@ class ReplayTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT)
         result = subprocess.run(
-            [sys.executable, "-m", "prior", "replay", recorded.id, "--audit", "--db", str(self.path)],
+            [sys.executable, "-m", "prior", "replay", recorded.id, "--audit", "--json", "--db", str(self.path)],
             cwd=ROOT,
             check=False,
             capture_output=True,

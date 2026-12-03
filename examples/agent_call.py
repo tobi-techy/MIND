@@ -6,7 +6,7 @@ Today the agent passes memories=[]. Later it passes a skill loaded from markdown
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tracemind import Context, Fact, decide, load_skill
+from prior.checklist import Context, Fact, decide, load_skill
 
 when = datetime(2025, 6, 1, tzinfo=timezone.utc)
 context = Context(

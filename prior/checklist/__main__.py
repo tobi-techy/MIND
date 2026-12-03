@@ -10,16 +10,16 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from tracemind.decision import decide
-from tracemind.models import Context
-from tracemind.retrieve import retrieve
-from tracemind.skills import SkillLoadError, load_skill
-from tracemind.store import list_episodes, read_context, read_episode
+from prior.checklist.decision import decide
+from prior.checklist.models import Context
+from prior.checklist.retrieve import retrieve
+from prior.checklist.skills import SkillLoadError, load_skill
+from prior.checklist.store import list_episodes, read_context, read_episode
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="tracemind",
+        prog="prior.checklist",
         description="Point-in-time traces and a deterministic checklist. Does not place trades.",
     )
     sub = parser.add_subparsers(dest="command", required=True)

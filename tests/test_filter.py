@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from tracemind.filter import point_in_time_filter
+from prior.checklist.filter import point_in_time_filter
 
 T0 = datetime(2025, 6, 1, tzinfo=timezone.utc)
 

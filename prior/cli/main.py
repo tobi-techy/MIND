@@ -59,6 +59,8 @@ def main(argv: list[str] | None = None, *, client: Prior | None = None) -> int:
             report = prior.leak_test()
             _emit(report, json_out=args.json, human=_leak_lines)
             return 0 if report.passed else 1
+        if args.command == "checkbacks":
+            return _checkbacks(args)
         raise PriorError(f"unknown command: {args.command}")
     except (PriorError, ValidationError, OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         print(exc, file=sys.stderr)
@@ -106,7 +108,47 @@ def _parser() -> argparse.ArgumentParser:
     replay.add_argument("--audit", action="store_true", required=True, help="required; this slice only runs the audit")
 
     sub.add_parser("leak-test", parents=[common], help="run the store time-honesty suite")
+    checkbacks = sub.add_parser("checkbacks", help="read due check-backs")
+    check_sub = checkbacks.add_subparsers(dest="checkbacks_command", required=True)
+    run = check_sub.add_parser("run", parents=[common], help="read check-backs that are due now")
+    run.add_argument("--once", action="store_true", help="one pass; this is the default")
+    watch = check_sub.add_parser("watch", parents=[common], help="read due check-backs every minute")
+    watch.add_argument("--interval", type=int, default=60)
     return parser
+
+
+def _checkbacks(args: argparse.Namespace) -> int:
+    import os
+    import time
+    from datetime import datetime, timezone
+
+    from prior.adapters.prices.coingecko import CoinGeckoOnchainPrice
+    from prior.services.runner import run_due
+    from prior.store.sqlite import Store
+
+    api_key = os.environ.get("COINGECKO_API_KEY", "").strip()
+    if not api_key:
+        print(
+            "COINGECKO_API_KEY is not set. CoinGecko onchain price is live-only; this command does not invent a price.",
+            file=sys.stderr,
+        )
+        return 2
+    if not args.db:
+        print("pass --db", file=sys.stderr)
+        return 2
+    source = CoinGeckoOnchainPrice(api_key, tier=os.environ.get("COINGECKO_TIER", "demo"))
+    interval = getattr(args, "interval", 60)
+    while True:
+        store = Store(args.db)
+        try:
+            started = datetime.now(timezone.utc)
+            result = run_due(store, now=started, spot=source, clock=lambda: datetime.now(timezone.utc))
+        finally:
+            store.close()
+        print(f"ran\t{result.ran}\nsettled\t{result.settled}\nfailed\t{result.failed}\nskipped\t{result.skipped}")
+        if args.checkbacks_command != "watch":
+            return 0
+        time.sleep(max(interval, 1))
 
 
 def _client(args: argparse.Namespace) -> Prior:

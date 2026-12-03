@@ -44,7 +44,7 @@ def attribute(
     if case.kind == "spot":
         benchmark_name = "SOL"
         raw_entry = case.snapshot.facts.get("sol_price_usd")
-        if isinstance(raw_entry, (int, float)) and not isinstance(raw_entry, bool) and sol_exit is not None:
+        if isinstance(raw_entry, (int, float)) and not isinstance(raw_entry, bool) and raw_entry > 0 and sol_exit is not None and sol_exit > 0:
             benchmark_return = spot_benchmark_return(float(raw_entry), sol_exit)
     elif case.kind == "prediction" and resolution is not None:
         benchmark_name = "implied_probability"

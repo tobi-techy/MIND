@@ -6,10 +6,10 @@ Baseline is that call with `memories=[]`.
 This package is frozen. New work goes in `prior`.
 """
 
-from tracemind.decision import THIN_LIQUIDITY_USD, TOO_NEW_HOURS, decide
-from tracemind.filter import point_in_time_filter
-from tracemind.label import label_outcome
-from tracemind.models import (
+from prior.checklist.decision import THIN_LIQUIDITY_USD, TOO_NEW_HOURS, decide
+from prior.checklist.filter import point_in_time_filter
+from prior.checklist.label import label_outcome
+from prior.checklist.models import (
     OUTCOME_LABELS,
     Clause,
     Context,
@@ -21,9 +21,9 @@ from tracemind.models import (
     RetrievalResult,
     Skill,
 )
-from tracemind.retrieve import retrieve
-from tracemind.skills import SkillLoadError, load_skill
-from tracemind.store import (
+from prior.checklist.retrieve import retrieve
+from prior.checklist.skills import SkillLoadError, load_skill
+from prior.checklist.store import (
     EpisodeExistsError,
     list_episodes,
     read_context,

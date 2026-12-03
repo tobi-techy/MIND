@@ -11,8 +11,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from tracemind.models import Context, Episode, Fact
-from tracemind.time import as_utc
+from prior.checklist.models import Context, Episode, Fact
+from prior.checklist.time import as_utc
 
 
 class _IdLock:

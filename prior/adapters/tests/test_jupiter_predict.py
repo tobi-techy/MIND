@@ -14,11 +14,13 @@ from prior.adapters.jupiter_predict import (
     BASELINE_AGENT,
     RECALL_AGENT,
     WINDOW_END,
+    backfill_returns,
     case_id_for,
     decide,
     facts_for,
     markets_from_events,
     outcome_for,
+    paper_pnl_pct,
     parse_market,
     run_cycle,
     select_markets,
@@ -154,6 +156,15 @@ class OutcomeTests(unittest.TestCase):
         assert outcome is not None
         self.assertEqual(outcome.settled_at, fetched)
         self.assertEqual(outcome.known_at, fetched)
+
+    def test_return_uses_stored_yes_price_and_leaves_size_missing(self) -> None:
+        self.assertAlmostEqual(paper_pnl_pct("bet_yes", 0.72, "yes"), (1 - 0.72) / 0.72 * 100)
+        self.assertEqual(paper_pnl_pct("bet_yes", 0.72, "no"), -100)
+        self.assertAlmostEqual(paper_pnl_pct("bet_no", 0.2, "no"), (1 - 0.8) / 0.8 * 100)
+        self.assertEqual(paper_pnl_pct("bet_no", 0.2, "yes"), -100)
+        self.assertIsNone(paper_pnl_pct("skip", 0.72, "yes"))
+        self.assertIsNone(paper_pnl_pct("bet_yes", 0, "yes"))
+        self.assertIsNone(paper_pnl_pct("bet_yes", None, "yes"))
 
     def test_unresolved_and_cancelled_write_nothing(self) -> None:
         fetched = utc(2026, 12, 4, 19, 0, 0)
@@ -325,3 +336,9 @@ class CycleTests(unittest.TestCase):
             self.assertEqual(outcome.settled_at, parse_utc("2026-12-04T18:10:00Z"))
             self.assertEqual(outcome.label, "resolved_yes")
         self.assertEqual(len(self.store.cases(later)), 2)
+        visible = self.store.outcomes(later)
+        self.assertEqual(len(visible), 2)
+        for item in visible:
+            self.assertIsNotNone(item.pnl_pct)
+            self.assertIsNone(item.pnl_usd)
+            self.assertFalse(hasattr(item, "attribution"))

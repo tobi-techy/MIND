@@ -232,7 +232,32 @@ def select_markets(markets: tuple[Market, ...], now: datetime, *, limit: int = M
     return tuple(chosen)
 
 
-def outcome_for(market: Market, case_id: str, fetched_at: datetime) -> Outcome | None:
+def paper_pnl_pct(action: str, yes_price_usd: float | None, result: str) -> float | None:
+    """Return on a $1 paper contract. NO cost is 1 minus the stored YES price, not a second quote."""
+    if action not in ("bet_yes", "bet_no"):
+        return None
+    if not isinstance(yes_price_usd, (int, float)) or isinstance(yes_price_usd, bool):
+        return None
+    if yes_price_usd <= 0 or yes_price_usd >= 1:
+        return None
+    if action == "bet_yes":
+        payout = 1.0 if result == "yes" else 0.0
+        cost = float(yes_price_usd)
+    else:
+        payout = 1.0 if result == "no" else 0.0
+        cost = 1.0 - float(yes_price_usd)
+    return (payout - cost) / cost * 100.0
+
+
+def outcome_for(
+    market: Market,
+    case_id: str,
+    fetched_at: datetime,
+    *,
+    action: str | None = None,
+    yes_price_usd: float | None = None,
+    version: int = 1,
+) -> Outcome | None:
     if market.result not in ("yes", "no"):
         return None
     fetched = as_utc(fetched_at)
@@ -240,14 +265,17 @@ def outcome_for(market: Market, case_id: str, fetched_at: datetime) -> Outcome |
         settled_at = market.resolve_at
     else:
         settled_at = fetched
+    pnl_pct = None
+    if action is not None and market.result in ("yes", "no"):
+        pnl_pct = paper_pnl_pct(action, yes_price_usd, market.result)
     return Outcome(
         case_id=case_id,
-        version=1,
+        version=version,
         settled_at=settled_at,
-        settled_by="jupiter_predict",
+        settled_by="resolution",
         label="resolved_yes" if market.result == "yes" else "resolved_no",
         pnl_usd=None,
-        pnl_pct=None,
+        pnl_pct=pnl_pct,
         known_at=fetched,
         status="settled",
         inputs=(),
@@ -441,6 +469,7 @@ def run_cycle(
         )
         recorded.append(market.market_id)
     outcomes = _pull_resolutions(store, jupiter, decided_at)
+    returns = backfill_returns(store, decided_at)
     closes = [market.close_time for market in seen if market.close_time is not None and market.close_time > decided_at]
     soonest = min(closes) if closes else None
     in_window = [
@@ -457,6 +486,9 @@ def run_cycle(
         "recorded_markets": recorded,
         "recorded_cases": len(recorded) * 2,
         "outcomes_written": outcomes,
+        "return_versions_written": returns["return_versions_written"],
+        "returns_missing_no_position": returns["returns_missing_no_position"],
+        "returns_missing_no_price": returns["returns_missing_no_price"],
         "sol_price_usd": sol_price,
         "sol_price_usd_status": "present" if sol_price is not None else "missing",
         "sol_price_attribution": COINGECKO_ATTRIBUTION if sol_price is not None else None,
@@ -485,12 +517,67 @@ def _pull_resolutions(store: Store, jupiter: JupiterClient, as_of: datetime) -> 
             continue
         if market.result not in ("yes", "no"):
             continue
-        outcome = outcome_for(market, case.id, fetched_at)
+        yes = case.snapshot.facts.get("yes_price_usd")
+        outcome = outcome_for(
+            market,
+            case.id,
+            fetched_at,
+            action=case.action,
+            yes_price_usd=yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None,
+        )
         if outcome is None:
             continue
         store.record_outcome(outcome)
         written += 1
     return written
+
+
+def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
+    """Append a version that carries pnl_pct. Never updates the first version."""
+    written = 0
+    skipped_no_price = 0
+    skipped_no_position = 0
+    fetched = as_utc(now)
+    for case in store.cases(fetched):
+        if case.instrument.venue != "jupiter_predict":
+            continue
+        if not isinstance(case.outcome, Outcome):
+            continue
+        if case.outcome.pnl_pct is not None:
+            continue
+        if case.outcome.label not in ("resolved_yes", "resolved_no"):
+            continue
+        if case.action not in ("bet_yes", "bet_no"):
+            skipped_no_position += 1
+            continue
+        yes = case.snapshot.facts.get("yes_price_usd")
+        yes_price = yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None
+        result = "yes" if case.outcome.label == "resolved_yes" else "no"
+        pnl_pct = paper_pnl_pct(case.action, yes_price, result)
+        if pnl_pct is None:
+            skipped_no_price += 1
+            continue
+        store.record_outcome(
+            Outcome(
+                case_id=case.id,
+                version=case.outcome.version + 1,
+                settled_at=case.outcome.settled_at,
+                settled_by="resolution",
+                label=case.outcome.label,
+                pnl_usd=None,
+                pnl_pct=pnl_pct,
+                known_at=fetched,
+                status="settled",
+                inputs=(),
+                synthetic=False,
+            )
+        )
+        written += 1
+    return {
+        "return_versions_written": written,
+        "returns_missing_no_position": skipped_no_position,
+        "returns_missing_no_price": skipped_no_price,
+    }
 
 
 def _default_recall(store: Store, snapshot: Snapshot, as_of: datetime, *, agent_id: str) -> Any:

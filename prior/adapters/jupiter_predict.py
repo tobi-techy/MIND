@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from prior.core.errors import PriorError
-from prior.core.models import Case, Instrument, Outcome, OutcomePending, Recalled, Snapshot
+from prior.core.models import Attribution, Case, Instrument, Outcome, OutcomePending, Recalled, Snapshot
 from prior.core.time import as_utc, parse_utc
 from prior.store.sqlite import Store
 
@@ -249,6 +249,27 @@ def paper_pnl_pct(action: str, yes_price_usd: float | None, result: str) -> floa
     return (payout - cost) / cost * 100.0
 
 
+def brier_score(yes_price_usd: float | None, result: str) -> float | None:
+    if not isinstance(yes_price_usd, (int, float)) or isinstance(yes_price_usd, bool):
+        return None
+    if not 0 <= yes_price_usd <= 1:
+        return None
+    actual = 1.0 if result == "yes" else 0.0
+    return (float(yes_price_usd) - actual) ** 2
+
+
+def attribution_from_yes(case: Case, result: str) -> Attribution:
+    """Uses the store branch's benchmark. The implied probability is the stored YES price."""
+    from prior.services.benchmark import attribute
+
+    yes = case.snapshot.facts.get("yes_price_usd")
+    facts = dict(case.snapshot.facts)
+    if isinstance(yes, (int, float)) and not isinstance(yes, bool):
+        facts["implied_probability"] = float(yes)
+    view = case.model_copy(update={"snapshot": case.snapshot.model_copy(update={"facts": facts})})
+    return attribute(view, None, entry_price=None, exit_price=None, sol_exit=None, resolution=result)
+
+
 def outcome_for(
     market: Market,
     case_id: str,
@@ -268,6 +289,7 @@ def outcome_for(
     pnl_pct = None
     if action is not None and market.result in ("yes", "no"):
         pnl_pct = paper_pnl_pct(action, yes_price_usd, market.result)
+    brier = brier_score(yes_price_usd, market.result) if market.result in ("yes", "no") else None
     return Outcome(
         case_id=case_id,
         version=version,
@@ -276,6 +298,7 @@ def outcome_for(
         label="resolved_yes" if market.result == "yes" else "resolved_no",
         pnl_usd=None,
         pnl_pct=pnl_pct,
+        brier=brier,
         known_at=fetched,
         status="settled",
         inputs=(),
@@ -487,8 +510,8 @@ def run_cycle(
         "recorded_cases": len(recorded) * 2,
         "outcomes_written": outcomes,
         "return_versions_written": returns["return_versions_written"],
-        "returns_missing_no_position": returns["returns_missing_no_position"],
         "returns_missing_no_price": returns["returns_missing_no_price"],
+        "excess_return_versions": returns["excess_return_versions"],
         "sol_price_usd": sol_price,
         "sol_price_usd_status": "present" if sol_price is not None else "missing",
         "sol_price_attribution": COINGECKO_ATTRIBUTION if sol_price is not None else None,
@@ -518,65 +541,81 @@ def _pull_resolutions(store: Store, jupiter: JupiterClient, as_of: datetime) -> 
         if market.result not in ("yes", "no"):
             continue
         yes = case.snapshot.facts.get("yes_price_usd")
+        yes_price = yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None
         outcome = outcome_for(
             market,
             case.id,
             fetched_at,
             action=case.action,
-            yes_price_usd=yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None,
+            yes_price_usd=yes_price,
         )
-        if outcome is None:
+        if outcome is None or market.result not in ("yes", "no"):
             continue
+        attribution = attribution_from_yes(case, market.result)
+        outcome = outcome.model_copy(
+            update={
+                "attribution": attribution,
+                "pnl_pct": None if case.action == "skip" else attribution.decision_return_pct,
+                "brier": brier_score(yes_price, market.result),
+            }
+        )
         store.record_outcome(outcome)
         written += 1
     return written
 
 
+def _next_outcome(case: Case, fetched: datetime) -> Outcome | None:
+    if not isinstance(case.outcome, Outcome):
+        return None
+    if case.outcome.label not in ("resolved_yes", "resolved_no"):
+        return None
+    if case.outcome.attribution is not None and case.outcome.attribution.excess_return_pct is not None:
+        return None
+    result = "yes" if case.outcome.label == "resolved_yes" else "no"
+    attribution = attribution_from_yes(case, result)
+    if attribution.excess_return_pct is None:
+        return None
+    yes = case.snapshot.facts.get("yes_price_usd")
+    yes_price = yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None
+    return Outcome(
+        case_id=case.id,
+        version=case.outcome.version + 1,
+        settled_at=case.outcome.settled_at,
+        settled_by="resolution",
+        label=case.outcome.label,
+        pnl_usd=None,
+        pnl_pct=None if case.action == "skip" else attribution.decision_return_pct,
+        brier=brier_score(yes_price, result),
+        known_at=fetched,
+        status="settled",
+        attribution=attribution,
+        inputs=(),
+        synthetic=False,
+    )
+
+
 def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
-    """Append a version that carries pnl_pct. Never updates the first version."""
+    """Append a version that carries excess_return_pct. Never updates version 1."""
     written = 0
-    skipped_no_price = 0
-    skipped_no_position = 0
+    missing = 0
     fetched = as_utc(now)
     for case in store.cases(fetched):
-        if case.instrument.venue != "jupiter_predict":
-            continue
-        if not isinstance(case.outcome, Outcome):
-            continue
-        if case.outcome.pnl_pct is not None:
+        if case.instrument.venue != "jupiter_predict" or not isinstance(case.outcome, Outcome):
             continue
         if case.outcome.label not in ("resolved_yes", "resolved_no"):
             continue
-        if case.action not in ("bet_yes", "bet_no"):
-            skipped_no_position += 1
+        if case.outcome.attribution is not None and case.outcome.attribution.excess_return_pct is not None:
             continue
-        yes = case.snapshot.facts.get("yes_price_usd")
-        yes_price = yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None
-        result = "yes" if case.outcome.label == "resolved_yes" else "no"
-        pnl_pct = paper_pnl_pct(case.action, yes_price, result)
-        if pnl_pct is None:
-            skipped_no_price += 1
+        outcome = _next_outcome(case, fetched)
+        if outcome is None:
+            missing += 1
             continue
-        store.record_outcome(
-            Outcome(
-                case_id=case.id,
-                version=case.outcome.version + 1,
-                settled_at=case.outcome.settled_at,
-                settled_by="resolution",
-                label=case.outcome.label,
-                pnl_usd=None,
-                pnl_pct=pnl_pct,
-                known_at=fetched,
-                status="settled",
-                inputs=(),
-                synthetic=False,
-            )
-        )
+        store.record_outcome(outcome)
         written += 1
     return {
         "return_versions_written": written,
-        "returns_missing_no_position": skipped_no_position,
-        "returns_missing_no_price": skipped_no_price,
+        "returns_missing_no_price": missing,
+        "excess_return_versions": written,
     }
 
 

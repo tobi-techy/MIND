@@ -341,4 +341,8 @@ class CycleTests(unittest.TestCase):
         for item in visible:
             self.assertIsNotNone(item.pnl_pct)
             self.assertIsNone(item.pnl_usd)
-            self.assertFalse(hasattr(item, "attribution"))
+            self.assertIsNotNone(item.attribution)
+            self.assertIsNotNone(item.attribution.excess_return_pct)
+            self.assertEqual(item.attribution.benchmark, "implied_probability")
+            self.assertIsNone(item.attribution.intent_met)
+            self.assertIsNone(item.attribution.execution_cost_pct)

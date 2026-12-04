@@ -117,7 +117,7 @@ async function ruleDetail(ctx, ruleId) {
       ],
       detail.versions || [],
     ),
-    h("h3", { class: "subhead", text: "Stats over the cases that matched this lineage" }),
+    h("h3", { class: "subhead", text: "Loosening: what this rule saved and what it missed" }),
     factsTable({
       fired: int(detail.stats?.fired),
       saved_usd: money(detail.stats?.saved_usd),

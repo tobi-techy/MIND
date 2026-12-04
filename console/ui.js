@@ -191,11 +191,11 @@ export function errorState(error, onRetry) {
   );
 }
 
-export function emptyState({ called, note = null, onReload = null, extra = [] }) {
+export function emptyState({ called, note = null, onReload = null, extra = [], label = "No rows" }) {
   return h(
     "div",
     { class: "state state-empty" },
-    h("strong", { text: "No rows" }),
+    h("strong", { text: label }),
     h("p", { class: "mono", text: called }),
     note ? h("p", { text: note }) : null,
     h(

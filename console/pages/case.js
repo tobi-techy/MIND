@@ -88,7 +88,7 @@ export default {
     );
 
     const summary = card(
-      "Decision",
+      "Decided",
       kv([
         ["decided_at", instant(record.decided_at), "the decision instant, printed as returned"],
         ["recorded_at", instant(record.recorded_at), "when the record was written"],
@@ -99,20 +99,21 @@ export default {
         ["size", record.size ? `${dash(record.size.quote_amount)} ${dash(record.size.quote_ccy)}${record.size.leverage ? ` · ${record.size.leverage}x` : ""}` : DASH],
         ["execution", record.execution ? h("span", { class: "mono", text: JSON.stringify(record.execution) }) : DASH],
       ]),
+      { note: "when, as what, and with which key" },
     );
 
     const snapshot = card(
-      "Snapshot at the decision",
+      "Saw",
       h(
         "div",
         {},
         h("p", { class: "muted small", text: `seen_at ${instant(record.snapshot?.seen_at)} · facts are what the agent could see at that instant` }),
         factsTable(record.snapshot?.facts || {}),
       ),
-      { note: "Data by Coingecko API" },
+      { note: "the context and facts visible at decided_at" },
     );
 
-    page.append(grid([summary, snapshot]));
+    page.append(grid([snapshot, summary]));
 
     page.append(
       card(
@@ -219,11 +220,11 @@ export default {
           : h("p", { class: "muted", text: "This outcome carries no price path." }),
       );
     }
-    page.append(card("Outcome", outcomeBody, { note: settled ? "a settled read" : "pending" }));
+    page.append(card("Checked back", outcomeBody, { note: settled ? "a settled read of the outcome" : "the outcome is pending" }));
 
     page.append(
       card(
-        "Check-backs",
+        "Checks scheduled",
         (record.check_backs || []).length
           ? table(
               [

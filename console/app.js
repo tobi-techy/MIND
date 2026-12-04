@@ -4,6 +4,7 @@ import overview from "./pages/overview.js";
 import cases from "./pages/cases.js";
 import casePage from "./pages/case.js";
 import memory from "./pages/memory.js";
+import evals from "./pages/evals.js";
 import subjects from "./pages/subjects.js";
 import checkbacks from "./pages/checkbacks.js";
 import adapters from "./pages/adapters.js";
@@ -16,6 +17,7 @@ const PAGES = {
   cases: { page: cases, nav: "cases" },
   case: { page: casePage, nav: "case" },
   memory: { page: memory, nav: "memory" },
+  evals: { page: evals, nav: "evals" },
   subjects: { page: subjects, nav: "subjects" },
   checkbacks: { page: checkbacks, nav: "checkbacks" },
   adapters: { page: adapters, nav: "adapters" },
@@ -75,7 +77,8 @@ const ctx = {
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [name, ...rest] = raw.split("/").filter(Boolean);
-  const key = name && PAGES[name] ? name : "overview";
+  const alias = name === "cases" && rest.length ? "case" : name;
+  const key = alias && PAGES[alias] ? alias : "overview";
   return { key, params: rest.map(decodeURIComponent) };
 }
 

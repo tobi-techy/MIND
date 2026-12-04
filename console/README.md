@@ -41,7 +41,8 @@ their token exactly once, at creation, and that page offers to save it here.
 | --- | --- | --- |
 | `#/overview` | Overview: KPIs, memory health, needs-review, latest eval, recent decisions | `GET /overview`, `GET /cases?needs_review=true`, `GET /rules?status=proposed`, `GET /evals/latest` |
 | `#/cases` | Cases: filterable decision list with cursor paging | `GET /cases` |
-| `#/cases/{id}` | Case: snapshot, recall log, outcome, check-backs, lineage, lookahead replay | `GET /cases/{id}`, `GET /cases/{id}/lineage`, `POST /cases/{id}/replay` |
+| `#/cases/{id}` | Case: what it Saw, what it Decided and when, what it Checked back, recall log, lineage, lookahead replay | `GET /cases/{id}`, `GET /cases/{id}/lineage`, `POST /cases/{id}/replay` |
+| `#/evals` | Evals: the stored report's arms, holdout totals and with-vs-without deltas | `GET /evals/latest` |
 | `#/memory` | Memory: rule versions, their stats and versions, approve/pause/promote/revoke | `GET /rules`, `GET /rules/{id}`, `GET /memory`, `POST /rules/{id}/approve|pause`, `POST /memory/{id}/promote|revoke` |
 | `#/subjects` | Subjects and one subject's stats, rules and cases | `GET /subjects`, `GET /subjects/{id}`, `GET /cases?subject=` |
 | `#/checkbacks` | Check-backs: the scheduled reads behind each settled case | `GET /checkbacks` |
@@ -71,9 +72,11 @@ request parameter.
 - **Raw responses are shown whole up to 20,000 characters.** Every page ends in a collapsed
   `Raw response` block. A larger body prints its first 20,000 characters and the summary says
   how long the whole body was, so a truncated view never looks like the whole answer.
-- **Sample switch.** Each page's toolbar switch applies that page's documented sample request
-  (`limit=3` on list pages, `window=24h` on Overview, the sample snapshot on Recall, the sample
-  base URL on Settings). It changes the request, never the response.
+- **Sample switch, off by default.** Each page's toolbar switch applies that page's documented
+  sample request (`limit=3` on list pages, `window=24h` on Overview, the sample snapshot on
+  Recall, the sample base URL on Settings). It changes the request, never the response, and it
+  starts off on every load: a fresh page reads the store as it is and shows an empty state where
+  the store is empty.
 
 ## Known limits
 
@@ -84,9 +87,7 @@ request parameter.
 - **Two routes are slow by nature.** `GET /adapters` probes each upstream source on the server
   (about 30 s against a 542-case store) and `GET /overview` aggregates the whole store (about
   100 s). Both pages say so before the spinner. Every other page answers in under a second.
-- **No Evals screen.** Spec screen 11.2 lists one, but `GET /evals/latest` is the only eval route
-  that exists; per-run history waits on `/evals/runs` and `/models`. Overview shows the latest
-  summary, including the honest `404` when no eval is visible at the chosen `as_of`.
-- **Slow routes.** `GET /overview` scans every case and `GET /adapters` probes CoinGecko, so both
-  can take tens of seconds on a real store. The pages say so instead of showing a spinner with no
-  explanation.
+- **Evals is one report, not a history.** `GET /evals/latest` is the only eval route that exists,
+  so the Evals page shows the single report visible at this `as_of` and names the `404` when there
+  is none. Per-run history waits on `/evals/runs` and `/models`; until then the page has no
+  baseline-vs-memory time series to draw, and it does not draw one.

@@ -1,13 +1,19 @@
 """Spec 5.2 gate statistics. The numbers a proposal has to clear, never a write.
 
-`consolidate` learns from `train`, keeps the newest quarter of the settled
-history out of learning, and writes only what `Gate.accepted()` passes: a
-cluster-weighted sample of at least `MIN_EFFECTIVE` independent situations
-whose confidence interval stays off zero, a holdout whose edge agrees in sign,
-a text that states the condition the JSON implements, and a Benjamini-Hochberg
-q across every discovery candidate the run tried. The correction can only make
-the gate stricter: a candidate that passed alone can fail once it is in a
-family.
+`consolidate` learns from `train`, keeps a fixed quarter of the settled history,
+drawn by case id, out of learning, and writes only what `Gate.accepted()`
+passes: a cluster-weighted sample of at least `MIN_EFFECTIVE` independent
+situations whose confidence interval stays off zero, a holdout whose edge
+agrees in sign, a text that states the condition the JSON implements, and a
+Benjamini-Hochberg q across every discovery candidate the run tried. The
+correction can only make the gate stricter: a candidate that passed alone can
+fail once it is in a family.
+
+Membership is drawn by id rather than by knowledge time, which spec 5.2 step 0
+words as the newest quarter. A split that one arriving case cannot move and a
+split that is always the newest quarter cannot both hold without a boundary the
+store keeps, and MIM-113 asked for the stable one: the same settled cases give
+the same `train` and `holdout` on every tick.
 
 Every rejection is recorded with the reason it happened, so a run that proposes
 nothing says which gate held it back.
@@ -17,6 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from hashlib import sha256
 from dataclasses import dataclass, replace
 from datetime import datetime
 from math import comb, floor, log10
@@ -30,6 +37,7 @@ from prior.core.time import as_utc
 MIN_EFFECTIVE = 15
 HOLDOUT_FRACTION = 0.25
 HOLDOUT_MIN_EFFECTIVE = 10
+_BUCKETS = 10_000
 FDR_Q = 0.1
 RESAMPLES = 1000
 CONFIDENCE = 0.95
@@ -123,29 +131,37 @@ def effective(cases: Iterable[Case]) -> float:
     return sum(weights(cases))
 
 
+def _in_holdout(case: Case, *, fraction: float) -> bool:
+    """Which side a case falls on: a fixed hash of its id, never its arrival.
+
+    Each case carries its own bucket, so a settled set partitions the same way
+    on every call and a case that arrives later joins a side without moving any
+    case that is already there.
+    """
+
+    digest = sha256(case.id.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % _BUCKETS < int(fraction * _BUCKETS)
+
+
 def split(
     cases: Iterable[Case],
     *,
     holdout_fraction: float = HOLDOUT_FRACTION,
     holdout_min_effective: float = HOLDOUT_MIN_EFFECTIVE,
 ) -> tuple[tuple[Case, ...], tuple[Case, ...]]:
-    """Split on when the outcome became knowable, not on when the case ran.
+    """Split on a stable hash of the case id, one side per case for good.
 
-    The newest quarter is the holdout, the older rest is what a run may learn
-    from. A history whose recent quarter holds fewer than `holdout_min_effective`
-    samples cannot lose a quarter without starving the train side, so it trains
-    on all of it and reports no holdout rather than a fake one.
+    Membership is a function of the id alone, so the same settled cases give
+    the same `train` and `holdout` on every tick, whatever order they settled
+    in and however many times the split is taken. A holdout that carries fewer
+    than `holdout_min_effective` samples cannot be leaned on, so the split
+    reports no holdout rather than a fake one.
     """
 
     ordered = tuple(sorted(cases, key=lambda case: (_knowledge(case), case.id)))
-    if len(ordered) < 2:
-        return ordered, ()
-    holdout_size = max(1, int(len(ordered) * holdout_fraction))
-    cut = len(ordered) - holdout_size
-    if cut < 1:
-        return ordered, ()
-    train, holdout = ordered[:cut], ordered[cut:]
-    if effective(holdout) < holdout_min_effective:
+    holdout = tuple(case for case in ordered if _in_holdout(case, fraction=holdout_fraction))
+    train = tuple(case for case in ordered if not _in_holdout(case, fraction=holdout_fraction))
+    if not train or not holdout or effective(holdout) < holdout_min_effective:
         return ordered, ()
     return train, holdout
 
@@ -237,7 +253,9 @@ def fired_by(rule: RuleVersion, cases: Iterable[Case]) -> tuple[Case, ...]:
 class Gate:
     """Every candidate one consolidation run tried, validated together.
 
-    `train` and `holdout` are the knowledge-time split of the same cases, and a
+    `train` and `holdout` are the same cases split by a stable hash of each id,
+    so a settled set partitions identically on every tick and a case that
+    settles later joins a side without moving any case already there. A
     candidate clears the holdout only when the split could make one. The
     Benjamini-Hochberg family is the discovery candidates alone: a loosening is
     judged by its own missed-versus-saved rule (spec 5.2 step 5), so correcting
@@ -294,8 +312,12 @@ class Gate:
 
         An observation is a non-skip case with a known excess. A skip carries
         the benchmark's return into the ledger rather than an observation of
-        the rule, so a skip can neither induce a proposal nor help one pass its
-        gate, and it neither pads the sample nor reaches the interval.
+        the rule, so on the discovery path a skip can neither induce a proposal
+        nor help one pass its gate, and it neither pads the sample nor reaches
+        the interval. A loosening is judged on the skips its own rule fired on,
+        the record that made it too cautious; that path stays outside the
+        interval gate and out of the family, so its screen carries the rule's
+        skip statistics rather than observations of it.
         """
 
         if self._screens is not None:
@@ -370,6 +392,8 @@ class Gate:
                 rejected.append("interval")
             if self.holdout and found.n_effective < self.min_effective:
                 rejected.append("n_effective")
+            if in_holdout is not None and in_holdout.mean_edge is None:
+                rejected.append("holdout_coverage")
             if (
                 in_holdout is not None
                 and in_holdout.mean_edge is not None
@@ -481,7 +505,7 @@ def _band(value: Any) -> Any:
 
 
 def _knowledge(case: Case) -> datetime:
-    """When the outcome became knowable; the split and the holdout read this."""
+    """When the outcome became knowable; the split orders the cases by it."""
 
     outcome = case.outcome
     known = getattr(outcome, "known_at", None)
@@ -517,7 +541,9 @@ _WORD_OPS = {
     "at least": ">=",
     "at most": "<=",
     "more than": ">",
+    "greater than": ">",
     "less than": "<",
+    "fewer than": "<",
     "above": ">",
     "below": "<",
     "over": ">",
@@ -526,11 +552,12 @@ _WORD_OPS = {
     "equal to": "==",
 }
 _SYMBOLIC_CLAIM = re.compile(
-    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<value>-?\d+(?:\.\d+)?)",
+    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?:(?:is|are|was|were)\s+)?(?P<op>>=|<=|==|!=|>|<)"
+    r"\s*(?P<value>-?\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 _WORD_CLAIM = re.compile(
-    r"\b(?P<fact>[a-z][a-z0-9_]*)\s+(?P<op>"
+    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?:(?:is|are|was|were)\s+)?(?P<op>"
     + "|".join(sorted(_WORD_OPS, key=len, reverse=True))
     + r")\s+(?P<value>-?\d+(?:\.\d+)?)",
     re.IGNORECASE,

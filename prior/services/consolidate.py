@@ -81,7 +81,10 @@ def consolidate(
     proposed: list[RuleVersion] = []
     gate = Gate(considered, now=clock)
     under = [case for case in gate.train if _lost_money(case)]
-    condition = _condition_from(under, considered)
+    observed = [
+        case for case in gate.train if case.action != "skip" and _excess(case) is not None
+    ]
+    condition = _condition_from(under, observed)
     if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
         under_ids = {case.id for case in under}
         evidence = tuple(case for case in considered if case.id in under_ids)
@@ -104,7 +107,8 @@ def consolidate(
         loosened = _too_cautious(rule, considered, clock)
         if loosened is None or not promotable(loosened, clock):
             continue
-        evidence = tuple(case for case in considered if _label(case) == "runner_missed")
+        fired_set = tuple(case for case in fired_by(rule, considered) if case.action == "skip")
+        evidence = tuple(case for case in fired_set if _label(case) == "runner_missed")
         if not evidence:
             continue
         gate.consider(
@@ -112,7 +116,7 @@ def consolidate(
             text=writer(loosened, evidence),
             evidence=evidence,
             handle=f"{rule.handle}-loose",
-            fired=fired_by(rule, considered),
+            fired=fired_set,
             undoings=len(evidence),
             family=False,
         )

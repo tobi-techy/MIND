@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from prior.core.models import Case, Outcome, RuleChange, RuleVersion
 from prior.core.time import as_utc, format_utc
 from prior.replay import replay
+from prior.services.runner import reading_outcome
 
 from prior.api.routes.common import (
     POSITIVE_LABELS,
@@ -131,8 +132,11 @@ def _checkbacks(ctx: Context, cases: Iterable[Case], cutoff: datetime) -> list[t
             if as_utc(item.known_at) > cutoff:
                 continue
             readings = [row for row in ctx.store.checkback_readings(item.id) if as_utc(row.known_at) <= cutoff]
-            latest = readings[-1] if readings else item
-            found.append((item.id, latest.status, as_utc(latest.due_at)))
+            if not readings:
+                found.append((item.id, "pending", as_utc(item.due_at)))
+                continue
+            latest = readings[-1]
+            found.append((item.id, reading_outcome(latest), as_utc(latest.due_at)))
     return found
 
 
@@ -152,13 +156,16 @@ def _memory_health(
         except Exception:
             continue
     learned = max((as_utc(rule.known_at) for rule in rules), default=None)
-    late = sum(1 for _, status, due in checkbacks if status == "failed" or (status == "pending" and due < cutoff))
+    failed = sum(1 for _, state, _ in checkbacks if state == "failed")
+    deferred = sum(1 for _, state, _ in checkbacks if state == "deferred")
+    overdue = sum(1 for _, state, due in checkbacks if state == "pending" and due < cutoff)
     return {
         "rules_active": sum(1 for rule in rules if rule.status == "current"),
         "rules_waiting": sum(1 for rule in rules if rule.status == "proposed"),
         "last_rule_learned": format_utc(learned) if learned is not None else None,
         "replay": {"passed": passed, "total": len(replayable)},
-        "late_checkbacks": late,
+        "late_checkbacks": failed + overdue,
+        "deferred_checkbacks": deferred,
     }
 
 
@@ -171,15 +178,16 @@ def _needs_input(
 ) -> list[str]:
     proposed = sum(1 for rule in rules if rule.status == "proposed")
     disputed = sum(1 for outcome in outcomes.values() if getattr(outcome, "disputed", False))
-    failed = sum(1 for _, status, _ in checkbacks if status == "failed")
-    overdue = sum(1 for _, status, due in checkbacks if status == "pending" and due < cutoff)
+    failed = sum(1 for _, state, _ in checkbacks if state == "failed")
+    deferred = sum(1 for _, state, _ in checkbacks if state == "deferred")
+    overdue = sum(1 for _, state, due in checkbacks if state == "pending" and due < cutoff)
     found: list[str] = []
     if proposed:
         found.append(f"{proposed} rule version{'s' if proposed != 1 else ''} await approval.")
     if disputed:
         found.append(f"{disputed} outcome{'s' if disputed != 1 else ''} disputed.")
-    if failed:
-        found.append(f"{failed} check-back{'s' if failed != 1 else ''} failed.")
+    if failed or deferred:
+        found.append(f"{failed} check-back{'s' if failed != 1 else ''} failed, {deferred} deferred.")
     if overdue:
         found.append(f"{overdue} check-back{'s' if overdue != 1 else ''} past due.")
     return found

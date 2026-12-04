@@ -40,6 +40,7 @@ def attribute(
     sol_exit: float | None,
     resolution: str | None,
     path: dict[str, float] | None = None,
+    outcome_known: bool = True,
 ) -> Attribution:
     benchmark_name: str | None = None
     benchmark_return: float | None = None
@@ -55,11 +56,11 @@ def attribute(
             benchmark_return = prediction_benchmark_return(implied, resolution)
 
     decision_return = _decision_return(case, entry_price, exit_price, resolution)
-    pnl_pct = None if case.action == "skip" else decision_return
     excess = None
-    if benchmark_return is not None:
-        held = 0.0 if case.action == "skip" or pnl_pct is None else pnl_pct
-        excess = held - benchmark_return
+    if outcome_known and benchmark_return is not None:
+        held = 0.0 if case.action == "skip" else decision_return
+        if held is not None:
+            excess = held - benchmark_return
     quality = None if excess is None else max(-1.0, min(1.0, excess / 100.0))
     return Attribution(
         benchmark=benchmark_name,

@@ -57,6 +57,7 @@ def settle_from_readings(
                 sol_exit=usable[-1].sol_price_usd,
                 resolution=None,
                 path=path,
+                outcome_known=False,
             ),
             inputs=inputs,
             synthetic=case.synthetic,

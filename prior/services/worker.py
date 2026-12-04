@@ -198,10 +198,22 @@ def demo_live_stage(*, db_path: str | Path, transport: str = "in-process") -> Ch
     """One live tick of the demo feed: record the pair, then run the check-backs it makes due."""
 
     def stage(store: Store, now: datetime) -> RunResult:
-        run_tick = _demo("scripts.demo.loop").run_tick
-        return run_tick(Path(db_path), transport=transport).run
+        loop = _demo("scripts.demo.loop")
+        return loop.run_tick(Path(db_path), transport=transport, cohort=shipped_cohort(loop)).run
 
     return stage
+
+
+def shipped_cohort(loop: Any) -> Path | None:
+    """The checkout's cohort, unless the environment names one.
+
+    A worker started with nothing but `--live` would otherwise quote the one built-in
+    mint, so a deploy would record different markets from the demo it is meant to run.
+    """
+    if os.environ.get(loop.COHORT_ENV, "").strip():
+        return None
+    shipped = Path(loop.__file__).resolve().parent / "cohort.json"
+    return shipped if shipped.is_file() else None
 
 
 def distill_stage() -> DistillStage:

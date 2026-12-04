@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from prior import Prior
+from prior import Prior, PriorError
 from prior.store import Store
 
 from scripts.demo.rebuild import SIDECARS, RebuildError, fingerprint, rebuild
@@ -56,17 +56,28 @@ class RebuildTests(unittest.TestCase):
         partial = fingerprint(partial_path, as_of=self.recorded.known_at)
         self.assertNotEqual(partial, full)
 
-    def test_record_case_drops_the_execution_and_check_backs_it_is_handed(self):
+    def test_record_case_persists_the_execution_and_refuses_check_backs_handed_in(self):
         store = Store(self.root / "strip.db")
         try:
             case = self.recorded.arm_cases("ag_memecoin", "prior")[0]
             self.assertIsNotNone(case.execution)
             stored = store.record_case(case)
+            held = {item.id: item for item in store.cases(self.recorded.known_at)}[case.id]
+            self.assertEqual(len(store.case_checkbacks(case.id)), 4)
+            handed_in = case.model_copy(
+                update={"id": "case_prior_handed_in", "check_backs": store.case_checkbacks(case.id)}
+            )
+            with self.assertRaises(PriorError):
+                store.record_case(handed_in)
         finally:
             store.close()
-        self.assertIsNone(stored.execution)
-        self.assertEqual(stored.check_backs, ())
+        self.assertEqual(
+            {item.horizon for item in stored.check_backs}, {"1h", "6h", "24h", "7d"}
+        )
         self.assertIsNone(stored.outcome)
+        self.assertIsNotNone(held.execution)
+        self.assertEqual(held.execution.status, "not_sent")
+        self.assertIsNone(held.outcome)
 
 
 class RebuiltStoreReadsTests(unittest.TestCase):

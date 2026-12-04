@@ -111,18 +111,18 @@ def load(path: str | Path) -> Recorded:
     arms: dict[str, Arm] = {}
     for entry in raw_cases:
         if not isinstance(entry, dict):
-            raise FixtureError("each case entry must be an object with arm and case")
-        arm = entry.get("arm")
-        if arm not in ARMS:
-            raise FixtureError(f"unknown arm {arm!r}; the demo has {ARMS}")
+            raise FixtureError("each case must be an object with arm on it")
         try:
-            case = Case.model_validate(entry.get("case"))
+            case = Case.model_validate(entry)
         except ValidationError as exc:
             raise FixtureError(f"case does not match the Case model: {exc}") from exc
+        arm = case.arm
+        if arm not in ARMS:
+            raise FixtureError(f"case {case.id} carries arm {arm!r}; the demo has {ARMS}")
         expected = arm_from_id(case.id)
         if expected != arm:
             raise FixtureError(
-                f"case {case.id} is a {expected} id but is declared {arm}"
+                f"case {case.id} is a {expected} id but declares arm {arm!r}"
             )
         if case.id in arms:
             raise FixtureError(f"duplicate case id {case.id}")

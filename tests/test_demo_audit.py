@@ -18,7 +18,7 @@ from scripts.demo.recorded import Recorded, fixture_path, load
 
 def leaky_cutoff(payload: dict[str, Any]) -> None:
     """Move one case's retrieval cutoff past its decision, which the audit must catch."""
-    recalled = payload["cases"][0]["case"]["recalled"]
+    recalled = payload["cases"][0]["recalled"]
     recalled["cutoff"] = "2026-12-03T23:47:21.722011Z"
 
 

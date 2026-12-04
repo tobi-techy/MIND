@@ -142,7 +142,7 @@ class FixtureRefusalTests(unittest.TestCase):
 
     def test_memory_on_the_no_memory_arm_is_refused(self):
         def mutate(payload: dict[str, Any]) -> None:
-            recalled = payload["cases"][0]["case"]["recalled"]
+            recalled = payload["cases"][0]["recalled"]
             recalled["retrieved"] = [
                 {
                     "type": "rule",
@@ -163,7 +163,7 @@ class FixtureRefusalTests(unittest.TestCase):
     def test_a_case_for_an_agent_declared_absent_is_refused(self):
         with self.assertRaises(FixtureError):
             mutated(
-                lambda payload: payload["cases"][0]["case"].__setitem__(
+                lambda payload: payload["cases"][0].__setitem__(
                     "agent_id", "ag_prediction"
                 )
             )
@@ -171,7 +171,7 @@ class FixtureRefusalTests(unittest.TestCase):
     def test_a_case_for_an_undeclared_agent_is_refused(self):
         with self.assertRaises(FixtureError):
             mutated(
-                lambda payload: payload["cases"][0]["case"].__setitem__(
+                lambda payload: payload["cases"][0].__setitem__(
                     "agent_id", "ag_nowhere"
                 )
             )
@@ -182,7 +182,7 @@ class FixtureRefusalTests(unittest.TestCase):
 
     def test_a_case_that_does_not_match_the_model_is_refused(self):
         with self.assertRaises(FixtureError):
-            mutated(lambda payload: payload["cases"][0]["case"].__setitem__("action", "maybe"))
+            mutated(lambda payload: payload["cases"][0].__setitem__("action", "maybe"))
 
     def test_an_id_without_an_arm_prefix_has_no_arm(self):
         with self.assertRaises(FixtureError):

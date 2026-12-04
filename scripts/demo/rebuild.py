@@ -21,8 +21,8 @@ class RebuildError(RuntimeError):
 def rebuild(recorded: Recorded, path: str | Path, *, force: bool = False) -> Path:
     """Write the recorded cases, in decision order, into a store at path.
 
-    The SDK's Prior exposes no record_execution, so the rebuild writes through
-    Store, the handle Prior.local wraps, and records each execution beside its case.
+    record_case persists each case's execution and schedules its check-backs, so
+    the rebuild hands the case over whole and writes nothing beside it.
     """
     target = Path(path)
     if target.exists() and not force:
@@ -35,8 +35,6 @@ def rebuild(recorded: Recorded, path: str | Path, *, force: bool = False) -> Pat
     try:
         for case in sorted(recorded.cases, key=lambda item: (item.decided_at, item.id)):
             store.record_case(case)
-            if case.execution is not None:
-                store.record_execution(case.execution)
     finally:
         store.close()
     return target

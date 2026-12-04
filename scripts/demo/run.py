@@ -25,7 +25,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         code = _verify(recorded)
         if code:
             return code
-    path = rebuild(recorded, args.store, force=True)
+    path = rebuild(recorded, args.store, force=True, discard=args.discard)
     replay = audit(path, recorded.case_ids)
     numbers = collect(path, recorded, now=clock)
     honesty = leak(path)
@@ -69,6 +69,11 @@ def _parser() -> argparse.ArgumentParser:
         "--verify",
         action="store_true",
         help="rebuild twice into temp stores and compare their fingerprints",
+    )
+    parser.add_argument(
+        "--discard",
+        action="store_true",
+        help="replace a store holding cases or outcomes the fixture cannot rebuild",
     )
     parser.add_argument("--json", action="store_true", help="print the reads as JSON")
     return parser

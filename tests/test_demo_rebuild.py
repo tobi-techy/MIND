@@ -9,6 +9,8 @@ from pathlib import Path
 from prior import Prior, PriorError
 from prior.store import Store
 
+from tests.prior_factory import case, outcome, utc
+
 from scripts.demo.rebuild import SIDECARS, RebuildError, fingerprint, rebuild
 from scripts.demo.recorded import fixture_path, load
 
@@ -32,6 +34,44 @@ class RebuildTests(unittest.TestCase):
             rebuild(self.recorded, path)
         again = rebuild(self.recorded, path, force=True)
         self.assertEqual(fingerprint(again, as_of=self.recorded.known_at), expected)
+
+    def test_a_store_holding_cases_the_fixture_lacks_is_refused_even_with_force(self):
+        path = rebuild(self.recorded, self.root / "live.db")
+        store = Store(path)
+        try:
+            store.record_case(case("case_with_live_only", utc(2026, 12, 4, 10, 2, 19)))
+        finally:
+            store.close()
+        with self.assertRaises(RebuildError):
+            rebuild(self.recorded, path, force=True)
+        store = Store(path)
+        try:
+            held = {item.id for item in store.cases(utc(2026, 12, 5))}
+        finally:
+            store.close()
+        self.assertIn("case_with_live_only", held)
+
+    def test_a_store_holding_outcomes_is_refused_until_discard_replaces_it(self):
+        path = rebuild(self.recorded, self.root / "live.db")
+        store = Store(path)
+        try:
+            settled = self.recorded.case_ids[0]
+            store.record_outcome(outcome(settled, utc(2026, 12, 4, 10, 2, 19)))
+        finally:
+            store.close()
+        with self.assertRaises(RebuildError) as caught:
+            rebuild(self.recorded, path, force=True)
+        self.assertIn("1 outcome", str(caught.exception))
+        rebuilt = rebuild(self.recorded, path, force=True, discard=True)
+        store = Store(rebuilt)
+        try:
+            self.assertEqual(len(store.outcomes(utc(2026, 12, 5))), 0)
+            self.assertEqual(
+                sorted(item.id for item in store.cases(utc(2026, 12, 5))),
+                sorted(self.recorded.case_ids),
+            )
+        finally:
+            store.close()
 
     def test_a_rebuild_removes_the_sidecars_an_earlier_store_left(self):
         path = self.root / "demo.db"

@@ -13,6 +13,7 @@ from prior.core.models import (
     CheckBackReading,
     EvalSummary,
     Execution,
+    Heartbeat,
     Outcome,
     RuleChange,
     RuleVersion,
@@ -57,6 +58,7 @@ class CaseStore(Protocol):
         agent_id: str,
         synthetic: bool,
         now: datetime,
+        secret: str | None = None,
     ) -> tuple[ApiKey, str]: ...
 
     def authenticate(self, token: str) -> ApiKey | None: ...
@@ -64,6 +66,12 @@ class CaseStore(Protocol):
     def revoke_key(self, key_id: str, at: datetime) -> ApiKey: ...
 
     def list_keys(self, as_of: datetime) -> tuple[ApiKey, ...]: ...
+
+    def key_count(self) -> int: ...
+
+    def write_heartbeat(self, beat: Heartbeat, *, now: datetime) -> Heartbeat: ...
+
+    def heartbeat(self) -> Heartbeat | None: ...
 
     def save_eval(self, report: EvalSummary) -> EvalSummary: ...
 

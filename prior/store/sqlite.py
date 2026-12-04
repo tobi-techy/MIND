@@ -20,6 +20,7 @@ from prior.core.models import (
     CheckBackReading,
     EvalSummary,
     Execution,
+    Heartbeat,
     Outcome,
     RuleChange,
     RuleVersion,
@@ -125,6 +126,11 @@ CREATE TABLE IF NOT EXISTS api_calls (
     path TEXT NOT NULL,
     status INTEGER NOT NULL,
     known_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS worker_heartbeat (
+    id TEXT PRIMARY KEY,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cases_seen (id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes_seen (
@@ -609,6 +615,10 @@ class Store:
         self._conn.commit()
         return change
 
+    def key_count(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM api_keys").fetchone()
+        return int(row["n"])
+
     def issue_key(
         self,
         *,
@@ -618,6 +628,7 @@ class Store:
         agent_id: str,
         synthetic: bool,
         now: datetime,
+        secret: str | None = None,
     ) -> tuple[ApiKey, str]:
         if env not in {"test", "live"}:
             raise PriorError("invalid_request", "env must be test or live", field="env")
@@ -625,7 +636,7 @@ class Store:
         if not scopes or any(scope not in allowed for scope in scopes):
             raise PriorError("invalid_request", "scopes must be record, recall, read, or admin", field="scopes")
         clock = as_utc(now)
-        token = f"pr_{env}_" + secrets.token_urlsafe(32)
+        token = secret if secret is not None else f"pr_{env}_" + secrets.token_urlsafe(32)
         digest = hashlib.sha256(token.encode()).hexdigest()
         key = ApiKey(
             id=f"key_{uuid4().hex}",
@@ -695,6 +706,23 @@ class Store:
                 key = key.model_copy(update={"revoked_at": as_utc(datetime.fromisoformat(revoked["known_at"]))})
             found.append(key)
         return tuple(found)
+
+    def write_heartbeat(self, beat: Heartbeat, *, now: datetime) -> Heartbeat:
+        self._conn.execute(
+            """
+            INSERT INTO worker_heartbeat (id, known_at, payload) VALUES ('worker', ?, ?)
+            ON CONFLICT(id) DO UPDATE SET known_at = excluded.known_at, payload = excluded.payload
+            """,
+            (as_utc(now).isoformat(), beat.model_dump_json()),
+        )
+        self._conn.commit()
+        return beat
+
+    def heartbeat(self) -> Heartbeat | None:
+        row = self._conn.execute("SELECT payload FROM worker_heartbeat WHERE id = 'worker'").fetchone()
+        if row is None:
+            return None
+        return Heartbeat.model_validate_json(row["payload"])
 
     def record_api_call(
         self,

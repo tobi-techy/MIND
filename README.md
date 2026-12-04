@@ -371,7 +371,7 @@ Prior is being built in the open for the Solana **Perps and Prediction** hackath
 | Check-back runner | Settles due Cases on a schedule | 🔜 Next |
 | Jupiter Predict adapter | Markets, bets, resolution | 🔜 Next |
 | Console | Cases, Memory, Replay, Evals, Keys | 🎨 Designed, wiring next |
-| MCP server | `prior_recall`, `prior_record_case` for Claude, Cursor, Codex | Planned |
+| MCP server | `/mcp` for Claude, Cursor and Codex, ten tools incl. `prior_check` | 🟡 In review · #31 |
 
 The older checklist now imports as `prior.checklist`. It is frozen. New work goes in the rest of `prior/`.
 

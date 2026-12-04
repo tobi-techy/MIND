@@ -109,19 +109,48 @@ class InductionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "prior.db"
 
-    def _loss(self, case_id: str, index: int, *, action: str = "buy", facts=None):
+    def _pair(
+        self,
+        case_id: str,
+        index: int,
+        *,
+        action: str,
+        label: str,
+        pnl_usd: float,
+        excess: float,
+        benchmark: float = 1.0,
+        facts=None,
+    ):
         when = WHEN + timedelta(hours=index)
         return case(
             case_id,
             when,
             action=action,
             facts=facts or {"top10_holders_pct": 90, "liquidity_usd": 20000, "price_usd": 1},
-        ), outcome(case_id, when + timedelta(minutes=30), label="loss").model_copy(
+        ), outcome(case_id, when + timedelta(minutes=30), label=label).model_copy(
             update={
-                "pnl_usd": -10.0,
-                "attribution": Attribution(benchmark="SOL", benchmark_return_pct=1.0, excess_return_pct=-5.0),
+                "pnl_usd": pnl_usd,
+                "attribution": Attribution(benchmark="SOL", benchmark_return_pct=benchmark, excess_return_pct=excess),
             }
         )
+
+    def _loss(self, case_id: str, index: int, *, action: str = "buy", facts=None):
+        return self._pair(case_id, index, action=action, label="loss", pnl_usd=-10.0, excess=-5.0, facts=facts)
+
+    def _skip(self, case_id: str, index: int, *, benchmark_return_pct: float = 1.0, facts=None):
+        return self._pair(
+            case_id,
+            index,
+            action="skip",
+            label="runner_missed",
+            pnl_usd=0.0,
+            excess=-benchmark_return_pct,
+            benchmark=benchmark_return_pct,
+            facts=facts,
+        )
+
+    def _win(self, case_id: str, index: int, *, facts=None):
+        return self._pair(case_id, index, action="buy", label="win", pnl_usd=10.0, excess=5.0, facts=facts)
 
     def _record(self, store: Store, pairs) -> None:
         for item, settled in pairs:
@@ -162,6 +191,34 @@ class InductionTests(unittest.TestCase):
         self.assertEqual(result.proposed, ())
         self.assertEqual(result.candidates_tried, 0)
         self.assertEqual(len(result.considered), MIN_EVIDENCE)
+
+    def test_a_skipped_case_does_not_pad_the_matched_denominator(self) -> None:
+        pairs = [self._loss(f"under_{index}", index) for index in range(MIN_EVIDENCE)]
+        pairs += [
+            self._skip(f"skip_{index}", MIN_EVIDENCE + index, benchmark_return_pct=-1.0)
+            for index in range(5 * MIN_EVIDENCE)
+        ]
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, pairs)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(len(result.considered), 6 * MIN_EVIDENCE)
+        self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(len(result.proposed), 1)
+        self.assertEqual(len(result.proposed[0].evidence), MIN_EVIDENCE)
+
+    def test_skipped_runner_misses_do_not_carry_the_gate(self) -> None:
+        pairs = [self._loss(f"under_{index}", index) for index in range(MIN_EVIDENCE)]
+        pairs += [self._win(f"win_{index}", MIN_EVIDENCE + index) for index in range(3 * MIN_EVIDENCE)]
+        pairs += [self._skip(f"skip_{index}", 4 * MIN_EVIDENCE + index) for index in range(5 * MIN_EVIDENCE)]
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, pairs)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(len(result.considered), 9 * MIN_EVIDENCE)
+        self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(store.rule_versions(LATER), ())
 
     def test_an_outcome_known_after_the_cutoff_is_not_evidence(self) -> None:
         pairs = [self._loss(f"case_{index}", index) for index in range(MIN_EVIDENCE)]

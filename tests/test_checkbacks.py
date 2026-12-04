@@ -1,0 +1,351 @@
+"""Check-back scheduling, the retry ladder, and settlement from readings. Fixtures only."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from prior.adapters.prices.coingecko import SpotPrice
+from prior.core.models import CheckBack, CheckBackReading, Execution, Fill, Instrument, Size
+from prior.services.checkback import (
+    DEFAULT_HORIZONS,
+    MAX_ATTEMPTS,
+    RETRY_BACKOFF,
+    schedule_checkbacks,
+)
+from prior.services.runner import run_due
+from prior.services.settle import settle_from_readings
+from prior.store.sqlite import Store
+from tests.prior_factory import MINT, SYMBOL, case, utc
+
+T0 = utc(2026, 12, 3, 8, 12, 4)
+WHEN = T0
+
+
+class Quote:
+    def __init__(self, price=None, liquidity=1000.0, dead=False):
+        self.price_usd = None if price is None else float(price)
+        self.liquidity_usd = None if liquidity is None else float(liquidity)
+        self.dead = dead
+        self.source = "fixture"
+
+
+class Spot:
+    def __init__(self, price=None, liquidity=1000.0, dead=False, fail=False, candle=None):
+        self.quote = Quote(price, liquidity, dead)
+        self.fail = fail
+        self.candle = candle
+        self.calls = 0
+        self.candle_calls = 0
+
+    def fetch_spot_price(self, *, chain, mint):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("upstream down")
+        return self.quote
+
+    def fetch_candle(self, *, chain, mint, due_at, horizon):
+        self.candle_calls += 1
+        return self.candle
+
+
+class Resolution:
+    def __init__(self, resolved=False, outcome=None, resolved_at=None):
+        self.resolved = resolved
+        self.outcome = outcome
+        self.resolved_at = resolved_at
+        self.source = "fixture-resolution"
+
+
+def _perp(*, action="open_long", market_id="mkt") -> object:
+    recorded = case("case_perp", T0, action=action, facts={"price_usd": 1})
+    return recorded.model_copy(
+        update={
+            "kind": "perp",
+            "instrument": Instrument(chain="solana", mint=MINT, symbol=SYMBOL, market_id=market_id, venue="fixture"),
+            "size": Size(quote_amount=50),
+        }
+    )
+
+
+def _prediction(*, action="bet_yes", probability=0.7) -> object:
+    recorded = case("case_pred", T0, action=action, facts={"implied_probability": probability, "yes_price_usd": probability, "price_usd": probability})
+    return recorded.model_copy(
+        update={
+            "kind": "prediction",
+            "instrument": Instrument(chain="solana", mint=MINT, symbol=SYMBOL, market_id="pred", venue="fixture"),
+            "size": Size(quote_amount=50, probability=probability),
+        }
+    )
+
+
+def _filled(*, fill=1.01, quote=1.00, fees=0.10, notional=50) -> object:
+    recorded = case("case_buy", T0, facts={"price_usd": 1, "sol_price_usd": 100})
+    return recorded.model_copy(
+        update={
+            "size": Size(quote_amount=notional),
+            "execution": Execution(
+                case_id=recorded.id,
+                version=1,
+                status="filled",
+                fills=(Fill(qty=notional / fill, price=fill, at=T0),),
+                filled_pct=50,
+                quote_price=quote,
+                fill_price=fill,
+                fees_usd=fees,
+                known_at=T0,
+                synthetic=True,
+            ),
+        }
+    )
+
+
+def _reading(
+    checkback: CheckBack,
+    *,
+    read_at: datetime,
+    price: float | None = None,
+    liquidity: float | None = 1000.0,
+    sol_price: float | None = 100.0,
+    resolution: str | None = None,
+) -> CheckBackReading:
+    return CheckBackReading(
+        id=f"cbr_{checkback.id}",
+        checkback_id=checkback.id,
+        case_id=checkback.case_id,
+        horizon=checkback.horizon,
+        due_at=checkback.due_at,
+        status="settled",
+        known_at=read_at,
+        attempts=1,
+        price_usd=price,
+        liquidity_usd=None if price is None else liquidity,
+        sol_price_usd=sol_price,
+        resolution=resolution,
+        source="fixture",
+        synthetic=True,
+    )
+
+
+def _all_readings(recorded, prices: dict[str, float], **kwargs) -> tuple[CheckBackReading, ...]:
+    created = schedule_checkbacks(recorded)
+    return tuple(
+        _reading(checkback, read_at=checkback.due_at + timedelta(minutes=4), price=prices[checkback.horizon], **kwargs)
+        for checkback in created
+        if checkback.horizon in prices
+    )
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_skip_gets_the_same_checkbacks_as_a_buy(self) -> None:
+        skipped = schedule_checkbacks(case("case_skip", T0, action="skip"))
+        bought = schedule_checkbacks(case("case_buy", T0))
+        self.assertEqual([cb.horizon for cb in skipped], list(DEFAULT_HORIZONS["spot"]))
+        self.assertEqual([cb.horizon for cb in skipped], [cb.horizon for cb in bought])
+        self.assertTrue(all(cb.status == "pending" and cb.attempts == 0 for cb in skipped))
+        self.assertTrue(all(cb.known_at == T0 + timedelta(seconds=1) for cb in skipped))
+
+    def test_due_at_is_decided_at_plus_horizon_not_a_read_time(self) -> None:
+        created = {cb.horizon: cb for cb in schedule_checkbacks(case("case_skip", T0, action="skip"))}
+        self.assertEqual(created["1h"].due_at, T0 + timedelta(hours=1))
+        self.assertEqual(created["6h"].due_at, T0 + timedelta(hours=6))
+        self.assertEqual(created["24h"].due_at, T0 + timedelta(hours=24))
+        self.assertEqual(created["7d"].due_at, T0 + timedelta(days=7))
+
+    def test_perp_and_prediction_horizons(self) -> None:
+        perp = schedule_checkbacks(_perp())
+        self.assertEqual([cb.horizon for cb in perp], ["1h", "6h", "24h", "close"])
+        prediction = schedule_checkbacks(_prediction())
+        self.assertEqual([cb.horizon for cb in prediction], ["resolution"])
+        self.assertEqual(prediction[0].due_at, T0)
+        self.assertEqual(prediction[0].event_at, T0 + timedelta(days=30))
+
+
+class ReadTests(unittest.TestCase):
+    def _store(self) -> Store:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(Path(directory.name) / "prior.db")
+        self.addCleanup(store.close)
+        return store
+
+    def test_late_read_uses_the_candle_and_stamps_known_at_with_the_clock(self) -> None:
+        store = self._store()
+        recorded = case("case_late_candle", T0, facts={"price_usd": 1, "sol_price_usd": 100})
+        store.record_case(recorded)
+        day = next(cb for cb in store.case_checkbacks(recorded.id) if cb.horizon == "24h")
+        spot = Spot(price=0.5, candle=0.9)
+        read_at = day.due_at + timedelta(hours=2)
+        run_due(store, now=read_at, spot=spot)
+        reading = store.checkback_readings(day.id)[-1]
+        self.assertEqual(spot.candle_calls, 1)
+        self.assertEqual(reading.status, "settled")
+        self.assertEqual(reading.price_usd, 0.9)
+        self.assertEqual(reading.known_at, read_at)
+        self.assertNotEqual(reading.known_at, reading.due_at)
+        self.assertTrue(reading.late)
+
+    def test_not_due_does_not_read(self) -> None:
+        store = self._store()
+        recorded = case("case_not_due", T0, facts={"price_usd": 1})
+        store.record_case(recorded)
+        spot = Spot(price=1)
+        result = run_due(store, now=T0 + timedelta(minutes=30), spot=spot)
+        self.assertEqual(spot.calls, 0)
+        self.assertEqual((result.ran, result.settled, result.failed, result.skipped), (0, 0, 0, 0))
+        self.assertTrue(
+            all(
+                row.status == "pending"
+                for checkback in store.case_checkbacks(recorded.id)
+                for row in store.checkback_readings(checkback.id)
+            )
+        )
+
+    def test_three_attempts_then_failed_and_no_fourth(self) -> None:
+        store = self._store()
+        recorded = case("case_retry", T0, facts={"price_usd": 1})
+        store.record_case(recorded)
+        hour = next(cb for cb in store.case_checkbacks(recorded.id) if cb.horizon == "1h")
+        spot = Spot(fail=True)
+        now = hour.due_at
+        run_due(store, now=now, spot=spot)
+        first = store.checkback_readings(hour.id)[-1]
+        self.assertEqual(first.status, "failed")
+        self.assertEqual(first.attempts, 1)
+        self.assertEqual(first.error, "upstream down")
+        self.assertEqual(first.next_retry_at, now + RETRY_BACKOFF[0])
+        now = first.next_retry_at
+        run_due(store, now=now, spot=spot)
+        second = store.checkback_readings(hour.id)[-1]
+        self.assertEqual(second.attempts, 2)
+        self.assertEqual(second.next_retry_at, now + RETRY_BACKOFF[1])
+        now = second.next_retry_at
+        run_due(store, now=now, spot=spot)
+        third = store.checkback_readings(hour.id)[-1]
+        self.assertEqual(third.attempts, MAX_ATTEMPTS)
+        self.assertIsNone(third.next_retry_at)
+        run_due(store, now=now + timedelta(days=1), spot=spot)
+        self.assertEqual(len(store.checkback_readings(hour.id)), 3)
+
+    def test_missing_price_does_not_invent_one(self) -> None:
+        store = self._store()
+        recorded = case("case_missing", T0, facts={"price_usd": 1})
+        store.record_case(recorded)
+        day = next(cb for cb in store.case_checkbacks(recorded.id) if cb.horizon == "24h")
+        run_due(store, now=day.due_at, spot=Spot(price=None, liquidity=None))
+        reading = store.checkback_readings(day.id)[-1]
+        self.assertEqual(reading.status, "failed")
+        self.assertIsNone(reading.price_usd)
+        self.assertIsNone(reading.liquidity_usd)
+        self.assertEqual(reading.error, "price source returned no price")
+        self.assertEqual(reading.attempts, 1)
+
+    def test_dead_pool_keeps_the_read_price_and_settles_as_a_rug(self) -> None:
+        store = self._store()
+        recorded = case("case_dead", T0, facts={"price_usd": 1, "sol_price_usd": 100})
+        store.record_case(recorded)
+        day = next(cb for cb in store.case_checkbacks(recorded.id) if cb.horizon == "24h")
+        run_due(store, now=day.due_at, spot=Spot(price=1.5, liquidity=0.0, dead=True))
+        reading = store.checkback_readings(day.id)[-1]
+        self.assertEqual(reading.status, "settled")
+        self.assertEqual(reading.price_usd, 1.5)
+        self.assertEqual(reading.liquidity_usd, 0.0)
+        outcome = store.latest_outcome(recorded.id)
+        self.assertEqual(outcome.label, "rug")
+        self.assertEqual(outcome.settled_by, "checkback:24h")
+        self.assertEqual(outcome.price_path, {"24h": 1.5})
+
+
+class SettleTests(unittest.TestCase):
+    def test_skip_dump_avoided_runner_missed_and_flat_use_spec_defaults(self) -> None:
+        dumped = case("case_skip", T0, action="skip", facts={"price_usd": 1})
+        dumped = dumped.model_copy(update={"size": Size(quote_amount=50)})
+        readings = _all_readings(dumped, {"1h": 0.49, "6h": 0.49, "24h": 0.49, "7d": 0.49})
+        outcome = settle_from_readings(dumped, readings, previous=None)
+        self.assertEqual(outcome.label, "dump_avoided")
+        self.assertIsNone(outcome.pnl_usd)
+        self.assertEqual(outcome.counterfactual_pnl_usd, 50 * (0.49 - 1))
+        self.assertEqual(outcome.settled_by, "checkback:24h")
+        self.assertEqual(outcome.settled_at, T0 + timedelta(hours=24))
+        self.assertEqual(outcome.known_at, T0 + timedelta(days=7, minutes=4))
+        self.assertGreater(outcome.known_at, outcome.settled_at)
+
+        ran = settle_from_readings(dumped, _all_readings(dumped, {"24h": 2.01}), previous=None)
+        self.assertEqual(ran.label, "runner_missed")
+        flat = settle_from_readings(dumped, _all_readings(dumped, {"24h": 1.1}), previous=None)
+        self.assertEqual(flat.label, "flat")
+
+    def test_skip_thresholds_are_strict(self) -> None:
+        exact_dump = case("case_skip_dump", T0, action="skip", facts={"price_usd": 1})
+        exact_dump = exact_dump.model_copy(update={"size": Size(quote_amount=50)})
+        self.assertEqual(settle_from_readings(exact_dump, _all_readings(exact_dump, {"24h": 0.5}), previous=None).label, "flat")
+        self.assertEqual(settle_from_readings(exact_dump, _all_readings(exact_dump, {"24h": 2.0}), previous=None).label, "flat")
+
+    def test_enriching_horizon_does_not_settle_the_case(self) -> None:
+        recorded = case("case_buy", T0, facts={"price_usd": 1})
+        outcome = settle_from_readings(recorded, _all_readings(recorded, {"1h": 0.1}), previous=None)
+        self.assertEqual(outcome.status, "partially_settled")
+        self.assertEqual(outcome.settled_by, "checkback:1h")
+        self.assertEqual(outcome.price_path, {"1h": 0.1})
+        self.assertEqual(outcome.version, 1)
+
+    def test_settlement_appends_a_version_and_leaves_the_previous_one(self) -> None:
+        recorded = case("case_buy", T0, facts={"price_usd": 1})
+        hour = _all_readings(recorded, {"1h": 1.1})
+        first = settle_from_readings(recorded, hour, previous=None)
+        all_four = _all_readings(recorded, {"1h": 1.1, "6h": 1.15, "24h": 1.2, "7d": 1.25})
+        second = settle_from_readings(recorded, all_four, previous=first)
+        self.assertEqual(first.version, 1)
+        self.assertEqual(first.status, "partially_settled")
+        self.assertEqual(second.version, 2)
+        self.assertEqual(second.label, "win")
+        self.assertEqual(second.status, "settled")
+        self.assertEqual(second.price_path, {"1h": 1.1, "6h": 1.15, "24h": 1.2, "7d": 1.25})
+        self.assertEqual(first.model_dump(), settle_from_readings(recorded, hour, previous=None).model_dump())
+        self.assertGreater(second.known_at, second.settled_at)
+
+    def test_buy_loss_is_measured_against_the_sol_benchmark(self) -> None:
+        recorded = _filled()
+        day = next(cb for cb in schedule_checkbacks(recorded) if cb.horizon == "24h")
+        reading = _reading(day, read_at=day.due_at + timedelta(seconds=9), price=0.80, sol_price=90.0)
+        outcome = settle_from_readings(recorded, (reading,), previous=None)
+        self.assertEqual(outcome.label, "loss")
+        self.assertAlmostEqual(outcome.pnl_pct, (0.80 - 1.01) / 1.01 * 100.0)
+        self.assertEqual(outcome.known_at, reading.known_at)
+        self.assertEqual(outcome.settled_at, day.due_at)
+        self.assertEqual(outcome.attribution.benchmark, "SOL")
+        self.assertAlmostEqual(outcome.attribution.benchmark_return_pct, -10.0)
+        self.assertAlmostEqual(outcome.attribution.excess_return_pct, outcome.pnl_pct - -10.0)
+        self.assertAlmostEqual(outcome.attribution.decision_quality, (outcome.pnl_pct - -10.0) / 100.0)
+        self.assertEqual(outcome.attribution.luck_flag, "unclear")
+
+    def test_prediction_settles_on_the_resolution_and_scores_brier(self) -> None:
+        predicted = _prediction()
+        resolution = next(cb for cb in schedule_checkbacks(predicted) if cb.horizon == "resolution")
+        read_at = T0 + timedelta(days=2, minutes=3)
+        reading = _reading(resolution, read_at=read_at, price=None, sol_price=None, resolution="no")
+        outcome = settle_from_readings(predicted, (reading,), previous=None)
+        self.assertEqual(outcome.label, "resolved_no")
+        self.assertEqual(outcome.settled_by, "checkback:resolution")
+        self.assertEqual(outcome.known_at, read_at)
+        self.assertLessEqual(outcome.settled_at, outcome.known_at)
+        self.assertEqual(outcome.price_path, {})
+        self.assertEqual(outcome.attribution.benchmark, "implied_probability")
+
+    def test_perp_close_settles_from_the_close_read(self) -> None:
+        opened = _perp()
+        close = next(cb for cb in schedule_checkbacks(opened) if cb.horizon == "close")
+        read_at = T0 + timedelta(hours=5, minutes=1)
+        reading = _reading(close, read_at=read_at, price=1.4)
+        outcome = settle_from_readings(opened, (reading,), previous=None)
+        self.assertEqual(outcome.label, "win")
+        self.assertEqual(outcome.settled_by, "checkback:close")
+        self.assertAlmostEqual(outcome.pnl_pct, 40.0)
+        self.assertEqual(outcome.known_at, read_at)
+        self.assertEqual(outcome.settled_at, close.due_at)
+
+
+if __name__ == "__main__":
+    unittest.main()

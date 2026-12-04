@@ -52,11 +52,16 @@ class Spot:
 
 
 class Resolution:
-    def __init__(self, resolved=False, outcome=None, resolved_at=None):
+    def __init__(self, resolved=False, outcome=None, resolve_at=None):
         self.resolved = resolved
         self.outcome = outcome
-        self.resolved_at = resolved_at
+        self.resolve_at = resolve_at
         self.source = "fixture-resolution"
+        self.calls = 0
+
+    def fetch_resolution(self, *, market_id):
+        self.calls += 1
+        return self
 
 
 def _perp(*, action="open_long", market_id="mkt") -> object:
@@ -241,6 +246,66 @@ class ReadTests(unittest.TestCase):
         self.assertIsNone(reading.liquidity_usd)
         self.assertEqual(reading.error, "price source returned no price")
         self.assertEqual(reading.attempts, 1)
+
+    def test_prediction_settles_at_the_resolution_not_the_decision(self) -> None:
+        store = self._store()
+        predicted = _prediction()
+        store.record_case(predicted)
+        resolved_at = T0 + timedelta(days=2)
+        read_at = resolved_at + timedelta(minutes=3)
+        resolution = Resolution(resolved=True, outcome="no", resolve_at=resolved_at)
+        result = run_due(store, now=read_at, resolution=resolution)
+        checkback = store.case_checkbacks(predicted.id)[0]
+        reading = store.checkback_readings(checkback.id)[-1]
+        outcome = store.latest_outcome(predicted.id)
+        self.assertEqual((result.ran, result.settled), (1, 1))
+        self.assertEqual(reading.resolve_at, resolved_at)
+        self.assertEqual(outcome.settled_at, resolved_at)
+        self.assertEqual(outcome.known_at, read_at)
+        self.assertGreater(outcome.settled_at, predicted.decided_at)
+
+    def test_prediction_observed_without_a_resolution_time_settles_when_observed(self) -> None:
+        store = self._store()
+        predicted = _prediction()
+        store.record_case(predicted)
+        read_at = T0 + timedelta(days=9)
+        result = run_due(store, now=read_at, resolution=Resolution(resolved=True, outcome="yes"))
+        checkback = store.case_checkbacks(predicted.id)[0]
+        reading = store.checkback_readings(checkback.id)[-1]
+        outcome = store.latest_outcome(predicted.id)
+        self.assertEqual(result.settled, 1)
+        self.assertIsNone(reading.resolve_at)
+        self.assertFalse(reading.late)
+        self.assertEqual(outcome.settled_at, read_at)
+        self.assertEqual(outcome.known_at, read_at)
+
+    def test_resolution_time_after_the_read_is_not_used(self) -> None:
+        store = self._store()
+        predicted = _prediction()
+        store.record_case(predicted)
+        read_at = T0 + timedelta(days=2)
+        run_due(
+            store,
+            now=read_at,
+            resolution=Resolution(resolved=True, outcome="no", resolve_at=read_at + timedelta(hours=6)),
+        )
+        outcome = store.latest_outcome(predicted.id)
+        self.assertEqual(outcome.settled_at, read_at)
+        self.assertEqual(outcome.known_at, read_at)
+
+    def test_a_prediction_observed_weeks_later_is_not_late(self) -> None:
+        store = self._store()
+        predicted = _prediction()
+        store.record_case(predicted)
+        resolved_at = T0 + timedelta(days=2)
+        read_at = T0 + timedelta(days=29)
+        run_due(store, now=read_at, resolution=Resolution(resolved=True, outcome="no", resolve_at=resolved_at))
+        checkback = store.case_checkbacks(predicted.id)[0]
+        reading = store.checkback_readings(checkback.id)[-1]
+        outcome = store.latest_outcome(predicted.id)
+        self.assertFalse(reading.late)
+        self.assertEqual(outcome.settled_at, resolved_at)
+        self.assertEqual(outcome.known_at, read_at)
 
     def test_dead_pool_keeps_the_read_price_and_settles_as_a_rug(self) -> None:
         store = self._store()

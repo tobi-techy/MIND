@@ -16,6 +16,7 @@ from prior.core.errors import PriorError
 from prior.core.models import RuleVersion
 from prior.core.time import as_utc, format_utc
 from prior.services.consolidate import consolidate
+from prior.services.gate_stats import Screen as GateScreen
 from prior.store.sqlite import Store
 
 ATTRIBUTION = "Data by Coingecko API"
@@ -60,6 +61,7 @@ class Distillation:
     conflicts: tuple[str, ...]
     errors: tuple[str, ...]
     violations: tuple[str, ...]
+    gates: tuple[GateScreen, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -130,6 +132,7 @@ def distill(
         screens=screens,
         candidates_tried=result.candidates_tried,
         proposals=tuple(proposals),
+        gates=result.screened,
         conflicts=(),
         errors=(),
         violations=tuple(violations),
@@ -156,6 +159,13 @@ def render(distillation: Distillation, attribution: str = ATTRIBUTION) -> str:
     lines.extend(f"conflict\t{item}" for item in distillation.conflicts)
     lines.extend(f"error\t{item}" for item in distillation.errors)
     lines.extend(f"violation\t{item}" for item in distillation.violations)
+    for gate in distillation.gates:
+        rejected = ",".join(gate.rejected) or "none"
+        lines.append(
+            f"gate\t{gate.handle}\tp\t{_number(gate.p_value)}\tq\t{_number(gate.q_value)}"
+            f"\taccepted\t{_flag(gate.accepted)}\trejected\t{rejected}"
+            f"\tevidence\t{','.join(case.id for case in gate.evidence) or 'none'}"
+        )
     for proposal in distillation.proposals:
         version = proposal.version
         lines.append(
@@ -183,6 +193,17 @@ def as_dict(distillation: Distillation, attribution: str = ATTRIBUTION) -> dict[
         "conflicts": list(distillation.conflicts),
         "errors": list(distillation.errors),
         "violations": list(distillation.violations),
+        "gates": [
+            {
+                "handle": gate.handle,
+                "p_value": gate.p_value,
+                "q_value": gate.q_value,
+                "accepted": gate.accepted,
+                "rejected": list(gate.rejected),
+                "evidence": [case.id for case in gate.evidence],
+            }
+            for gate in distillation.gates
+        ],
         "rules": [
             {
                 "id": proposal.version.id,

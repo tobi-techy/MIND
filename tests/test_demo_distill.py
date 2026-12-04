@@ -101,6 +101,34 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("considered\t8", text)
         self.assertIn("Data by Coingecko API", text)
 
+    def test_the_screen_names_the_gate_that_made_the_proposal_and_its_p_and_q(self) -> None:
+        store = _store(self)
+        _record(store, _losses(MIN_EVIDENCE))
+        result = distill(store.path, now=CUTOFF, agent_id=AGENT)
+        (gate,) = result.gates
+        self.assertEqual(gate.handle, "R-evidence")
+        self.assertIsNotNone(gate.p_value)
+        self.assertIsNotNone(gate.q_value)
+        self.assertTrue(gate.accepted)
+        self.assertEqual(gate.rejected, ())
+        self.assertEqual([case.id for case in gate.evidence], [f"case_loss_{index}" for index in range(MIN_EVIDENCE)])
+        text = render(result)
+        self.assertIn(f"gate\tR-evidence\tp\t{gate.p_value:.6g}\tq\t{gate.q_value:.6g}", text)
+        self.assertIn("accepted\ttrue\trejected\tnone", text)
+        self.assertEqual(
+            as_dict(result)["gates"],
+            [
+                {
+                    "handle": "R-evidence",
+                    "p_value": gate.p_value,
+                    "q_value": gate.q_value,
+                    "accepted": True,
+                    "rejected": [],
+                    "evidence": [f"case_loss_{index}" for index in range(MIN_EVIDENCE)],
+                }
+            ],
+        )
+
     def test_an_agent_with_no_settled_case_screens_nothing(self) -> None:
         store = _store(self)
         _record(store, _losses(MIN_EVIDENCE))

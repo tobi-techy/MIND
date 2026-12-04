@@ -1,0 +1,112 @@
+"""The demo store: a deterministic rebuild at a path, and the fingerprint that proves it."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from prior import Prior
+from prior.store import Store
+
+from scripts.demo.rebuild import SIDECARS, RebuildError, fingerprint, rebuild
+from scripts.demo.recorded import fixture_path, load
+
+
+class RebuildTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.recorded = load(fixture_path())
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="prior-demo-")))
+
+    def test_two_rebuilds_of_the_same_set_share_a_fingerprint(self):
+        first = rebuild(self.recorded, self.root / "first.db")
+        second = rebuild(self.recorded, self.root / "second.db")
+        first_print = fingerprint(first, as_of=self.recorded.known_at)
+        self.assertEqual(first_print, fingerprint(second, as_of=self.recorded.known_at))
+        self.assertEqual(len(first_print), 64)
+
+    def test_an_existing_store_is_refused_until_force_replaces_it(self):
+        path = rebuild(self.recorded, self.root / "demo.db")
+        expected = fingerprint(path, as_of=self.recorded.known_at)
+        with self.assertRaises(RebuildError):
+            rebuild(self.recorded, path)
+        again = rebuild(self.recorded, path, force=True)
+        self.assertEqual(fingerprint(again, as_of=self.recorded.known_at), expected)
+
+    def test_a_rebuild_removes_the_sidecars_an_earlier_store_left(self):
+        path = self.root / "demo.db"
+        stalled = [Path(f"{path}{suffix}") for suffix in SIDECARS if suffix]
+        for sidecar in stalled:
+            sidecar.write_text("stale\n", encoding="utf-8")
+        rebuilt = rebuild(self.recorded, path, force=True)
+        leftovers = [sidecar.name for sidecar in stalled if sidecar.exists()]
+        self.assertEqual(leftovers, [])
+        self.assertEqual(fingerprint(rebuilt, as_of=self.recorded.known_at), fingerprint(path, as_of=self.recorded.known_at))
+
+    def test_a_store_missing_one_case_fingerprints_differently(self):
+        full = fingerprint(rebuild(self.recorded, self.root / "full.db"), as_of=self.recorded.known_at)
+        partial_path = self.root / "partial.db"
+        store = Store(partial_path)
+        try:
+            ordered = sorted(self.recorded.cases, key=lambda item: (item.decided_at, item.id))
+            for case in ordered[1:]:
+                store.record_case(case)
+        finally:
+            store.close()
+        partial = fingerprint(partial_path, as_of=self.recorded.known_at)
+        self.assertNotEqual(partial, full)
+
+    def test_record_case_drops_the_execution_and_check_backs_it_is_handed(self):
+        store = Store(self.root / "strip.db")
+        try:
+            case = self.recorded.arm_cases("ag_memecoin", "prior")[0]
+            self.assertIsNotNone(case.execution)
+            stored = store.record_case(case)
+        finally:
+            store.close()
+        self.assertIsNone(stored.execution)
+        self.assertEqual(stored.check_backs, ())
+        self.assertIsNone(stored.outcome)
+
+
+class RebuiltStoreReadsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.recorded = load(fixture_path())
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="prior-demo-")))
+        self.path = rebuild(self.recorded, self.root / "demo.db")
+
+    def test_the_rebuilt_store_holds_the_recorded_cases_with_their_executions(self):
+        prior = Prior.local(self.path)
+        try:
+            cases = prior.cases(self.recorded.known_at)
+        finally:
+            prior.close()
+        self.assertEqual(sorted(case.id for case in cases), sorted(self.recorded.case_ids))
+        held = {case.id: case for case in cases}
+        for case in self.recorded.cases:
+            execution = held[case.id].execution
+            self.assertIsNotNone(execution)
+            self.assertEqual(execution.status, "not_sent")
+            self.assertEqual(execution.quote_price, case.execution.quote_price)
+            self.assertIsNone(execution.fill_price)
+            self.assertIsNone(execution.tx_sig)
+
+    def test_each_rebuilt_case_carries_the_four_pending_check_backs(self):
+        store = Store(self.path)
+        try:
+            for case_id in self.recorded.case_ids:
+                held = store.case_checkbacks(case_id)
+                self.assertEqual(len(held), 4)
+                self.assertEqual({item.status for item in held}, {"pending"})
+                self.assertEqual(
+                    {item.horizon for item in held}, {"1h", "6h", "24h", "7d"}
+                )
+        finally:
+            store.close()
+
+    def test_the_rebuilt_store_holds_no_outcome(self):
+        store = Store(self.path)
+        try:
+            self.assertEqual(store.outcomes(self.recorded.known_at), ())
+        finally:
+            store.close()

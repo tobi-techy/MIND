@@ -84,6 +84,7 @@ class TickResult:
     run: RunResult
     errors: tuple[str, ...] = ()
     transport: str = "in-process"
+    checkbacks_scope: str = "both_arms"
     mcp_trace_ids: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
@@ -106,6 +107,7 @@ class TickResult:
             "skipped": self.run.skipped,
             "errors": list(self.errors),
             "transport": self.transport,
+            "checkbacks_scope": self.checkbacks_scope,
             "mcp_trace_ids": list(self.mcp_trace_ids),
             "attribution": COINGECKO_ATTRIBUTION,
         }
@@ -115,6 +117,7 @@ class TickResult:
         parts = ["tick", _stamp(self.tick_at)]
         for key in (
             "transport",
+            "checkbacks_scope",
             "markets_seen",
             "markets_selected",
             "recorded",
@@ -176,6 +179,7 @@ class PriorArm(Protocol):
     """What a tick needs from the Prior arm: its recall, its record, and its traces."""
 
     transport: str
+    checkbacks_scope: str
 
     def recall(self, snapshot: Snapshot, as_of: datetime, *, agent_id: str) -> RecallResult: ...
 
@@ -183,11 +187,16 @@ class PriorArm(Protocol):
 
     def traces(self) -> tuple[str, ...]: ...
 
+    def held(self, kind: str, instrument: Instrument, as_of: datetime) -> tuple[str, ...]:
+        """The cases this arm already holds for the instrument, before anything is written."""
+        ...
+
 
 class LocalPrior:
     """The Prior arm over the core functions, in this process."""
 
     transport = "in-process"
+    checkbacks_scope = "both_arms"
 
     def __init__(self, store: Store, *, recall_at: Callable[..., Any] | None = None) -> None:
         self._store = store
@@ -203,16 +212,25 @@ class LocalPrior:
     def traces(self) -> tuple[str, ...]:
         return ()
 
+    def held(self, kind: str, instrument: Instrument, as_of: datetime) -> tuple[str, ...]:
+        """The store this arm reads is the store the tick checks, so it answers nothing extra."""
+
+        return ()
+
 
 class HostedPrior:
     """The Prior arm over the hosted `/mcp` endpoint, one `pr_` key per agent.
 
-    The key names the agent, so the endpoint records the case for the key's agent.
-    Its recall gives the hint and `prior_check` records the decision with that
-    recall attached; both answer with the case the endpoint wrote.
+    Every call names the agent it is made for, so a key swapped between agents is
+    refused (`forbidden_scope`) instead of being adopted under a new agent id. Its
+    recall gives the hint, `prior_check` records the decision with that recall
+    attached, and `prior_list_cases` is asked before a write so a repeated tick
+    cannot write a second case for a market the endpoint already holds. The
+    endpoint has no check-back runner, so settling stays with the local baseline.
     """
 
     transport = "mcp"
+    checkbacks_scope = "baseline_only"
 
     def __init__(self, url: str, keys: Mapping[str, str]) -> None:
         self._url = url
@@ -243,6 +261,18 @@ class HostedPrior:
     def traces(self) -> tuple[str, ...]:
         return tuple(self._traces)
 
+    def held(self, kind: str, instrument: Instrument, as_of: datetime) -> tuple[str, ...]:
+        agent_id = AGENT_FOR[kind]
+        payload, _ = self._call(
+            agent_id,
+            "prior_list_cases",
+            {"as_of": _stamp(as_of), "kind": kind, "mint": instrument.mint, "limit": 1},
+        )
+        items = payload.get("items")
+        if not isinstance(items, list):
+            raise PriorError("mcp_invalid", "prior_list_cases answered without items", field="items")
+        return tuple(item["id"] for item in items if isinstance(item, dict) and isinstance(item.get("id"), str))
+
     def _trade(self, case: Case) -> dict[str, Any]:
         return {
             "trade": {
@@ -260,7 +290,7 @@ class HostedPrior:
         }
 
     def _call(self, agent_id: str, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
-        result = self._client(agent_id).call(name, arguments)
+        result = self._client(agent_id).call(name, {**arguments, "agent_id": agent_id})
         if result.trace_id is not None:
             self._traces.append(result.trace_id)
         return result.payload, result.trace_id
@@ -367,7 +397,7 @@ def tick(
                 prior=prior,
             )
         except PriorError as exc:
-            errors.append(f"{prior.transport} recall for {market.market_id}: {exc.type}: {exc}")
+            errors.append(f"{prior.transport} {market.market_id}: {exc.type}: {exc}")
             continue
         if pair is None:
             already.extend(existing)
@@ -411,6 +441,7 @@ def tick(
         run=run,
         errors=tuple(errors),
         transport=prior.transport,
+        checkbacks_scope=prior.checkbacks_scope,
         mcp_trace_ids=prior.traces(),
     )
 
@@ -456,6 +487,24 @@ def _record_pair(
     return written, already, None
 
 
+def _hint(
+    prior: PriorArm,
+    kind: str,
+    instrument: Instrument,
+    facts: dict[str, Any],
+    *,
+    seen_at: datetime,
+    decided_at: datetime,
+) -> tuple[RecallResult | None, tuple[str, ...]]:
+    """The arm's recall for this instrument, or the cases it already holds instead of one."""
+
+    held = prior.held(kind, instrument, decided_at)
+    if held:
+        return None, held
+    snapshot = Snapshot(seen_at=seen_at, facts=facts)
+    return prior.recall(snapshot, decided_at, agent_id=AGENT_FOR[kind]), ()
+
+
 def _prediction_pair(
     store: Store,
     market: Market,
@@ -472,19 +521,21 @@ def _prediction_pair(
     facts = facts_for(market, sol_price)
     facts["attribution"] = COINGECKO_ATTRIBUTION
     agent = AGENT_FOR["prediction"]
-    hint = prior.recall(Snapshot(seen_at=seen_at, facts=facts), decided_at, agent_id=agent)
-    recalled = Recalled(
-        trace_id=hint.trace_id,
-        cutoff=hint.as_of,
-        retrieved=hint.retrieved,
-        max_known_at=hint.max_known_at,
-    )
     instrument = Instrument(
         chain="solana",
         mint=market.market_id,
         symbol=market.title,
         market_id=market.market_id,
         venue="jupiter_predict",
+    )
+    hint, held = _hint(prior, "prediction", instrument, facts, seen_at=seen_at, decided_at=decided_at)
+    if hint is None:
+        return None, held
+    recalled = Recalled(
+        trace_id=hint.trace_id,
+        cutoff=hint.as_of,
+        retrieved=hint.retrieved,
+        max_known_at=hint.max_known_at,
     )
     snapshot = Snapshot(seen_at=seen_at, facts=facts)
     prior_action, prior_why = prediction_decide(facts["yes_price_usd"], hint.decision_hint)
@@ -535,10 +586,13 @@ def _record_spot(
         return "no_price", [], []
     facts = _spot_facts(quote, sol_price)
     agent = AGENT_FOR["spot"]
+    instrument = Instrument(chain=spot.chain, mint=spot.mint, symbol=spot.symbol)
     try:
-        hint = prior.recall(Snapshot(seen_at=seen_at, facts=facts), decided_at, agent_id=agent)
+        hint, held = _hint(prior, "spot", instrument, facts, seen_at=seen_at, decided_at=decided_at)
     except PriorError as exc:
-        return "prior_refused", [], [f"{prior.transport} recall for {spot.mint}: {exc.type}: {exc}"]
+        return "prior_refused", [], [f"{prior.transport} {spot.mint}: {exc.type}: {exc}"]
+    if hint is None:
+        return "already_recorded", list(held), []
     recalled = Recalled(
         trace_id=hint.trace_id,
         cutoff=hint.as_of,
@@ -548,7 +602,6 @@ def _record_spot(
     context = _context(spot.mint, facts, decided_at)
     prior_decision = checklist_decide(context, hint.rules)
     base_decision = checklist_decide(context, [])
-    instrument = Instrument(chain=spot.chain, mint=spot.mint, symbol=spot.symbol)
     snapshot = Snapshot(seen_at=seen_at, facts=facts)
     prior_case = _case(
         ids[0],

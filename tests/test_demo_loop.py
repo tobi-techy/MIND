@@ -177,6 +177,8 @@ class DemoLoopTests(unittest.TestCase):
 
         self.assertEqual(result.markets_seen, 1)
         self.assertEqual(result.markets_selected, (MARKET_ID,))
+        self.assertEqual(result.transport, "in-process")
+        self.assertEqual(result.checkbacks_scope, "both_arms")
         self.assertEqual(len(result.recorded), 2)
         self.assertEqual(sorted(result.recorded), sorted([case_id(PRIOR_ARM, MARKET_ID), case_id(BASELINE_ARM, MARKET_ID)]))
         without = self.store.decision_record(case_id(BASELINE_ARM, MARKET_ID))

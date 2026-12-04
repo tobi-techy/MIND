@@ -69,9 +69,15 @@ class McpClient:
             )
         except self._http.HTTPError as exc:
             raise PriorError("mcp_unreachable", f"{self.url} did not answer: {exc}", field="url") from exc
+        message = _envelope(response)
         if response.status_code != 200:
-            raise _refused(response)
-        message = _body(response)
+            raise _refused(response, message)
+        if message is None:
+            raise PriorError(
+                "mcp_invalid",
+                f"{response.status_code} from {response.request.url} is not a JSON object",
+                field="body",
+            )
         if "error" in message:
             raise _rpc_error(message["error"])
         result = message.get("result")
@@ -81,38 +87,40 @@ class McpClient:
         if not isinstance(payload, dict):
             raise PriorError("mcp_invalid", f"{name} answered without structuredContent", field="structuredContent")
         if result.get("isError") is True:
-            raise _tool_error(payload)
+            raise _error(message) or PriorError("mcp_refused", "the tool reported an error without a type")
         return ToolResult(payload=payload, trace_id=response.headers.get(TRACE_HEADER))
 
 
-def _body(response: Any) -> dict[str, Any]:
+def _envelope(response: Any) -> dict[str, Any] | None:
     try:
         payload = response.json()
-    except ValueError as exc:
-        raise PriorError("mcp_invalid", f"{response.status_code} from {response.request.url} is not JSON", field="body") from exc
-    if not isinstance(payload, dict):
-        raise PriorError("mcp_invalid", f"{response.status_code} from {response.request.url} is not a JSON object", field="body")
-    return payload
-
-
-def _refused(response: Any) -> PriorError:
-    try:
-        envelope = response.json()
     except ValueError:
-        return PriorError("mcp_refused", f"HTTP {response.status_code} {response.reason_phrase}", field="status")
-    error = envelope.get("error") if isinstance(envelope, dict) else None
-    if isinstance(error, dict) and isinstance(error.get("type"), str):
-        return PriorError(error["type"], str(error.get("message") or error["type"]), error.get("field"))
-    return PriorError("mcp_refused", f"HTTP {response.status_code} {response.reason_phrase}", field="status")
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _refused(response: Any, envelope: dict[str, Any] | None) -> PriorError:
+    """The server's own error, whether it rode a plain error body or a 429 tool result."""
+
+    return _error(envelope) or PriorError("mcp_refused", f"HTTP {response.status_code} {response.reason_phrase}", field="status")
+
+
+def _error(envelope: Any) -> PriorError | None:
+    """The typed error an envelope carries, at the top level or inside a tool result."""
+
+    if not isinstance(envelope, Mapping):
+        return None
+    result = envelope.get("result")
+    payload = result.get("structuredContent") if isinstance(result, Mapping) else None
+    for holder in (envelope, payload):
+        if not isinstance(holder, Mapping):
+            continue
+        error = holder.get("error")
+        if isinstance(error, Mapping) and isinstance(error.get("type"), str):
+            return PriorError(error["type"], str(error.get("message") or error["type"]), error.get("field"))
+    return None
 
 
 def _rpc_error(error: Any) -> PriorError:
     message = error.get("message") if isinstance(error, dict) else None
     return PriorError("mcp_refused", str(message or "the endpoint refused the call"), field="jsonrpc")
-
-
-def _tool_error(payload: dict[str, Any]) -> PriorError:
-    error = payload.get("error")
-    if isinstance(error, dict) and isinstance(error.get("type"), str):
-        return PriorError(error["type"], str(error.get("message") or error["type"]), error.get("field"))
-    return PriorError("mcp_refused", "the tool reported an error without a type", field=None)

@@ -77,8 +77,10 @@ with an empty memory set, not a second service.
   process, so the Prior case carries the arm label and a `case_with_<hash>` id.
 - `mcp` calls the hosted endpoint at `POST /mcp` with one `pr_` key per agent:
   `prior_recall` for the hint, `prior_check` to record the decision with that
-  recall attached. The URL comes from `PRIOR_MCP_URL` or `--mcp-url`, the keys
-  from `PRIOR_MCP_KEY_AG_PREDICTION` and `PRIOR_MCP_KEY_AG_MEMECOIN`.
+  recall attached, and `prior_list_cases` first, so a market the endpoint already
+  holds is skipped instead of written twice. The URL comes from `PRIOR_MCP_URL` or
+  `--mcp-url`, the keys from `PRIOR_MCP_KEY_AG_PREDICTION` and
+  `PRIOR_MCP_KEY_AG_MEMECOIN`.
 
 ```bash
 PRIOR_MCP_URL=https://prior.example/mcp \
@@ -87,10 +89,14 @@ PRIOR_MCP_KEY_AG_MEMECOIN=pr_live_... \
   python -m scripts.demo.loop --transport mcp --json
 ```
 
-The key names the agent, so there is no `agent_id` in the request body: the
-endpoint injects the key's agent and refuses a call the key's scopes do not cover
-(`prior_recall` needs `recall`, `prior_check` needs `recall` and `record`). Keys
-are read from the environment only and never printed.
+Every call names the agent it is made for, and the endpoint refuses a key that
+belongs to another agent (`forbidden_scope` on `agent_id`) before it would adopt
+it, so a key swapped between `PRIOR_MCP_KEY_AG_PREDICTION` and
+`PRIOR_MCP_KEY_AG_MEMECOIN` is an error line, not a case filed under the wrong
+agent. A call the key's scopes do not cover is refused the same way
+(`prior_recall` needs `recall`, `prior_check` needs `recall` and `record`,
+`prior_list_cases` needs `read`). Keys are read from the environment only and
+never printed.
 
 The endpoint writes its own Case. It carries the recall lineage and its own trace
 but a generated `case_<uuid>` id and `arm: None`, because the arm is the demo's
@@ -98,10 +104,17 @@ label and the endpoint does not know it; the baseline keeps
 `case_without_<hash>` and `arm: "no_memory"`. The pair still skips as a pair: a
 second tick finds one of the two ids and writes neither.
 
-A refused call is a tick `error` line with the endpoint's own error type, and no
+A refused call is a tick `error` line with the endpoint's own error type, whether
+the endpoint reports it in a tool result under HTTP 200 or beside a 429, and no
 case is written for that subject. A key missing for an agent reports
 `invalid_request` naming the variable to set. Neither falls back to a local write
 nor invents a decision.
+
+The endpoint has no check-back runner and no tool that settles a case, so under
+`mcp` the tick's `ran`, `settled`, `failed` and `skipped` counts describe the local
+baseline only. The tick says so: `checkbacks_scope` reads `both_arms` for
+`in-process` and `baseline_only` for `mcp`, in `--json` output and on the line.
+Hosted cases are settled by the service that owns that store.
 
 ## The spot arm's price source
 

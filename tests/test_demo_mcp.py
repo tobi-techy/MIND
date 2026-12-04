@@ -142,6 +142,24 @@ class McpClientTests(unittest.TestCase):
                 "checks",
             ),
             (
+                "a quota error the endpoint reports with a 429",
+                httpx2.Response(
+                    429,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "structuredContent": {
+                                "error": {"type": "quota_exceeded", "message": "no checks left", "field": "checks"}
+                            },
+                            "isError": True,
+                        },
+                    },
+                ),
+                "quota_exceeded",
+                "checks",
+            ),
+            (
                 "a JSON-RPC error",
                 httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params"}}),
                 "mcp_refused",
@@ -215,11 +233,13 @@ class HostedTickTests(unittest.TestCase):
             result = tick(self.store, FakeJupiter(), now=T0, prior=prior)
 
         self.assertEqual(result.transport, "mcp")
+        self.assertEqual(result.checkbacks_scope, "baseline_only")
         self.assertEqual(result.errors, ())
         self.assertEqual(len(result.recorded), 2)
         self.assertEqual(len(result.mcp_trace_ids), 2)
         self.assertEqual(len(set(result.mcp_trace_ids)), 2)
         self.assertIn("\ttransport\tmcp\t", result.line())
+        self.assertIn("\tcheckbacks_scope\tbaseline_only\t", result.line())
 
         written, baseline_id = result.recorded
         self.assertEqual(baseline_id, case_id(BASELINE_ARM, "POLY-1-0"))
@@ -318,7 +338,49 @@ class HostedTickTests(unittest.TestCase):
 
         self.assertEqual(result.recorded, ())
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("mcp recall for POLY-1-0", result.errors[0])
+        self.assertIn("mcp POLY-1-0", result.errors[0])
         self.assertIn("forbidden_scope", result.errors[0])
         with self.assertRaises(PriorError):
             self.store.decision_record(case_id(BASELINE_ARM, "POLY-1-0"))
+
+    def test_a_key_swapped_between_agents_is_refused_instead_of_used(self):
+        prediction = self.key_for(PREDICTION_AGENT)
+        with served(self.store) as url:
+            prior = HostedPrior(url, {PREDICTION_AGENT: prediction, MEMECOIN_AGENT: prediction})
+            self.addCleanup(prior.close)
+
+            result = tick(
+                self.store,
+                FakeJupiter(),
+                now=T0,
+                sol=FakeSol(),
+                spot=memecoin(FakeSpotSource()),
+                prior=prior,
+            )
+
+        self.assertEqual(len(result.recorded), 2)
+        self.assertEqual(result.spot_status, "prior_refused")
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("forbidden_scope", result.errors[0])
+        self.assertIn("another agent", result.errors[0])
+        self.assertEqual(
+            [case for case in self.store.cases(T0 + timedelta(hours=1)) if case.agent_id == MEMECOIN_AGENT],
+            [],
+        )
+        with self.assertRaises(PriorError):
+            self.store.decision_record(case_id(BASELINE_ARM, MINT))
+
+    def test_a_tick_over_a_local_store_that_lost_its_cases_writes_no_duplicate(self):
+        with served(self.store) as url:
+            prior = HostedPrior(url, {PREDICTION_AGENT: self.key_for(PREDICTION_AGENT)})
+            self.addCleanup(prior.close)
+
+            first = tick(self.store, FakeJupiter(), now=T0, prior=prior)
+            empty = Store(Path(self.tmp.name) / "local.db")
+            self.addCleanup(empty.close)
+            second = tick(empty, FakeJupiter(), now=T0 + timedelta(minutes=5), prior=prior)
+
+        self.assertEqual(len(first.recorded), 2)
+        self.assertEqual(second.recorded, ())
+        self.assertEqual(second.already_recorded, (first.recorded[0],))
+        self.assertEqual(len(self.store.cases(T0 + timedelta(hours=1))), 2)

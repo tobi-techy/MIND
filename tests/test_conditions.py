@@ -119,6 +119,7 @@ class InductionTests(unittest.TestCase):
         pnl_usd: float,
         excess: float,
         benchmark: float = 1.0,
+        decision_return_pct: float | None = None,
         facts=None,
     ):
         when = WHEN + timedelta(hours=index)
@@ -130,7 +131,12 @@ class InductionTests(unittest.TestCase):
         ), outcome(case_id, when + timedelta(minutes=30), label=label).model_copy(
             update={
                 "pnl_usd": pnl_usd,
-                "attribution": Attribution(benchmark="SOL", benchmark_return_pct=benchmark, excess_return_pct=excess),
+                "attribution": Attribution(
+                    benchmark="SOL",
+                    benchmark_return_pct=benchmark,
+                    excess_return_pct=excess,
+                    decision_return_pct=decision_return_pct if decision_return_pct is not None else pnl_usd,
+                ),
             }
         )
 

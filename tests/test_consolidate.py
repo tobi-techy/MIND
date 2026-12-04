@@ -77,6 +77,7 @@ def _outcome(
             benchmark="SOL",
             benchmark_return_pct=-1,
             excess_return_pct=excess,
+            decision_return_pct=None if excess is None else excess - 1,
             decision_quality=None if excess is None else excess / 100,
         ),
         synthetic=True,

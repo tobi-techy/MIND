@@ -51,6 +51,7 @@ def settled(case_id: str, when, *, loss: bool, top10: int | None = None):
                 benchmark="SOL",
                 benchmark_return_pct=1.0,
                 excess_return_pct=pnl / 2.0,
+                decision_return_pct=pnl,
             ),
         }
     )
@@ -346,6 +347,7 @@ class NoiseInductionTests(unittest.TestCase):
                                 benchmark="SOL",
                                 benchmark_return_pct=0.0,
                                 excess_return_pct=-5.0 if loss else 5.0,
+                                decision_return_pct=-10.0 if loss else 10.0,
                             ),
                         }
                     )

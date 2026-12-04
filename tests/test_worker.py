@@ -25,7 +25,7 @@ from prior.services.worker import (
 )
 from prior.store.sqlite import Store
 from tests.prior_factory import AGENT, case, utc
-from tests.test_demo_distill import BOOK_SIZE, CUTOFF, _losses, _record
+from tests.test_demo_distill import CUTOFF, _contested, _record
 
 T0 = utc(2026, 12, 4, 9, 0, 0)
 
@@ -115,9 +115,15 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(distiller.calls, [(T0, AGENT)])
 
     def test_the_real_distill_stage_writes_what_the_gate_accepts_and_a_repeat_writes_nothing(self) -> None:
-        """A 48-loss book clears its holdout: the pass promotes one rule, the next pass adds none."""
+        """A contested book clears its holdout: the pass promotes one rule, the next pass adds none.
 
-        _record(self.store, _losses(BOOK_SIZE))
+        The book has to carry a signal a priced search can earn. An all-loss book
+        cannot: every condition its losers share fires every considered case, so
+        the consolidator refuses it as the blanket skip it is and registers no
+        candidate at all, whatever the book's size.
+        """
+
+        _record(self.store, _contested())
         first = run_once(self.store, now=CUTOFF, stages=Stages(distill=distill_stage()))
         self.assertEqual(first.distilled, (AGENT,))
         self.assertEqual(first.heartbeat.last_distill_at, CUTOFF)

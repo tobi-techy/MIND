@@ -8,7 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -21,15 +21,21 @@ JUPITER_BASE = "https://api.jup.ag/prediction/v1"
 COINGECKO_SPOT = "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd"
 MICRO_USD = 1_000_000
 USER_AGENT = "prior-jupiter-predict/0.1"
-# End of Tuesday 8 Dec 2026 in Africa/Lagos (UTC+1).
-WINDOW_END = datetime(2026, 12, 8, 23, 0, tzinfo=timezone.utc)
+# Default cutoff: the last second of Tuesday 8 Dec 2026 in Africa/Lagos (UTC+1), 22:59:59Z.
+WINDOW_END = datetime(2026, 12, 8, 22, 59, 59, tzinfo=timezone.utc)
+WINDOW_END_ENV = "PRIOR_JUPITER_WINDOW_END"
+RESOLUTION_GRACE = timedelta(days=7)
 YES_BET_AT = 0.65
 NO_BET_AT = 0.35
 MAX_NEW_MARKETS = 8
+CATEGORIES = ("crypto", "sports", "esports")
 RECALL_AGENT = "ag_jupiter_predict_recall"
 BASELINE_AGENT = "ag_jupiter_predict_baseline"
 DEFAULT_DB = Path.home() / ".capy/work/jupiter-predict/prior.db"
 COINGECKO_ATTRIBUTION = "Data by Coingecko API"
+# settle._RUNNER (2.0) and settle._DUMP (0.50) as percentage moves on $1 entered.
+_RUNNER_PCT = 100.0
+_DUMP_PCT = -50.0
 
 Transport = Callable[[str], Any]
 Clock = Callable[[], datetime]
@@ -41,6 +47,7 @@ class Market:
     event_id: str | None
     title: str
     event_title: str | None
+    category: str | None
     status: str | None
     result: str | None
     close_time: datetime | None
@@ -68,6 +75,15 @@ def _micro_usd(value: int | float | None) -> float | None:
     return value / MICRO_USD
 
 
+def _valid_price(value: int | float | None) -> float | None:
+    """A quoted side price inside the contract, in USD. Zero means unquoted, not free."""
+
+    price = _micro_usd(value)
+    if price is None or not 0 < price < 1:
+        return None
+    return price
+
+
 def _close_time(value: Any) -> datetime | None:
     number = _number(value)
     if number is None:
@@ -84,7 +100,20 @@ def _resolve_at(value: Any) -> datetime | None:
         return None
 
 
-def parse_market(payload: Any, *, event_id: str | None = None, event_title: str | None = None) -> Market | None:
+def window_end() -> datetime:
+    raw = os.environ.get(WINDOW_END_ENV)
+    if not raw:
+        return WINDOW_END
+    return as_utc(parse_utc(raw))
+
+
+def parse_market(
+    payload: Any,
+    *,
+    event_id: str | None = None,
+    event_title: str | None = None,
+    category: str | None = None,
+) -> Market | None:
     if not isinstance(payload, dict):
         return None
     market_id = payload.get("marketId")
@@ -111,6 +140,7 @@ def parse_market(payload: Any, *, event_id: str | None = None, event_title: str 
         event_id=parent if isinstance(parent, str) else None,
         title=title,
         event_title=event_title,
+        category=category,
         status=status if isinstance(status, str) else None,
         result=result if isinstance(result, str) else None,
         close_time=_close_time(payload.get("closeTime")),
@@ -125,7 +155,7 @@ def parse_market(payload: Any, *, event_id: str | None = None, event_title: str 
     )
 
 
-def markets_from_events(payload: Any) -> tuple[Market, ...]:
+def markets_from_events(payload: Any, *, category: str | None = None) -> tuple[Market, ...]:
     if not isinstance(payload, dict):
         return ()
     events = payload.get("data")
@@ -148,6 +178,7 @@ def markets_from_events(payload: Any) -> tuple[Market, ...]:
                 raw,
                 event_id=event_id if isinstance(event_id, str) else None,
                 event_title=event_title,
+                category=category,
             )
             if market is not None:
                 found.append(market)
@@ -161,33 +192,48 @@ def sol_price_from_coingecko(payload: Any) -> float | None:
     if not isinstance(solana, dict):
         return None
     price = _number(solana.get("usd"))
-    if price is None:
+    if price is None or price <= 0:
         return None
     return float(price)
 
 
 def decide(yes_price_usd: float | None, recall_hint: str | None) -> tuple[str, str]:
     """Same checklist for both arms. Recall can only add a skip."""
+
     if recall_hint == "skip":
         return "skip", "Prior recall matched a skip rule. Same checklist otherwise."
     if yes_price_usd is None:
         return "skip", "YES buy price is missing. Checklist does not invent a price."
+    if not 0 < yes_price_usd < 1:
+        return "skip", f"YES buy price {yes_price_usd:.4f} is outside 0 to 1. No edge to take."
     if yes_price_usd >= YES_BET_AT:
         return "bet_yes", f"YES buy price {yes_price_usd:.4f} is at or above {YES_BET_AT}."
-    if yes_price_usd <= NO_BET_AT:
-        return "bet_no", f"YES buy price {yes_price_usd:.4f} is at or below {NO_BET_AT}."
+    if 1 - yes_price_usd >= YES_BET_AT:
+        return "bet_no", f"NO buy price {1 - yes_price_usd:.4f} is at or above {YES_BET_AT}."
     return "skip", f"YES buy price {yes_price_usd:.4f} is inside {NO_BET_AT} to {YES_BET_AT}."
 
 
 def facts_for(market: Market, sol_price_usd: float | None) -> dict[str, Any]:
-    yes = _micro_usd(market.buy_yes_micro)
-    no = _micro_usd(market.buy_no_micro)
+    yes = _valid_price(market.buy_yes_micro)
+    quoted_no = _valid_price(market.buy_no_micro)
+    if quoted_no is not None:
+        no = quoted_no
+        no_source = "quote"
+    elif yes is not None:
+        no = 1.0 - yes
+        no_source = "derived"
+    else:
+        no = None
+        no_source = "missing"
     facts: dict[str, Any] = {
         "price_usd": yes,
         "price_usd_status": "present" if yes is not None else "missing",
         "yes_price_usd": yes,
+        "yes_price_usd_status": "present" if yes is not None else "missing",
         "no_price_usd": no,
         "no_price_usd_status": "present" if no is not None else "missing",
+        "no_price_usd_source": no_source,
+        "implied_probability": yes,
         "sol_price_usd": sol_price_usd,
         "sol_price_usd_status": "present" if sol_price_usd is not None else "missing",
         "price_usd_meaning": "jupiter_predict_yes_buy_usd",
@@ -199,6 +245,8 @@ def facts_for(market: Market, sol_price_usd: float | None) -> dict[str, Any]:
         facts["close_time"] = market.close_time.isoformat().replace("+00:00", "Z")
     if market.event_title:
         facts["event_title"] = market.event_title
+    if market.category:
+        facts["category"] = market.category
     if market.provider:
         facts["provider"] = market.provider
     if market.rules_primary:
@@ -209,36 +257,66 @@ def facts_for(market: Market, sol_price_usd: float | None) -> dict[str, Any]:
     return facts
 
 
-def select_markets(markets: tuple[Market, ...], now: datetime, *, limit: int = MAX_NEW_MARKETS) -> tuple[Market, ...]:
+def select_markets(
+    markets: tuple[Market, ...],
+    now: datetime,
+    *,
+    limit: int = MAX_NEW_MARKETS,
+    window_end_at: datetime | None = None,
+    categories: tuple[str, ...] = CATEGORIES,
+) -> tuple[Market, ...]:
+    """Open markets inside the window, with a per-category share so one listing cannot take every slot."""
+
     cutoff = as_utc(now)
+    end = as_utc(window_end_at) if window_end_at is not None else window_end()
     window = [
         market
         for market in markets
         if market.status == "open"
         and market.close_time is not None
-        and cutoff < market.close_time <= WINDOW_END
+        and cutoff < market.close_time <= end
     ]
     window.sort(key=lambda market: (market.close_time, market.market_id))
+    share = max(1, limit // max(1, len(categories)))
     chosen: list[Market] = []
+    chosen_ids: set[str] = set()
     seen_events: set[str] = set()
+    per_category: dict[str, int] = {}
     for market in window:
+        if len(chosen) >= limit:
+            break
+        key = market.category or ""
+        if per_category.get(key, 0) >= share:
+            continue
+        event_key = market.event_id or market.market_id
+        if event_key in seen_events:
+            continue
+        seen_events.add(event_key)
+        per_category[key] = per_category.get(key, 0) + 1
+        chosen.append(market)
+        chosen_ids.add(market.market_id)
+    for market in window:
+        if len(chosen) >= limit:
+            break
+        if market.market_id in chosen_ids:
+            continue
         event_key = market.event_id or market.market_id
         if event_key in seen_events:
             continue
         seen_events.add(event_key)
         chosen.append(market)
-        if len(chosen) >= limit:
-            break
+        chosen_ids.add(market.market_id)
     return tuple(chosen)
 
 
 def paper_pnl_pct(action: str, yes_price_usd: float | None, result: str) -> float | None:
     """Return on a $1 paper contract. NO cost is 1 minus the stored YES price, not a second quote."""
+
     if action not in ("bet_yes", "bet_no"):
         return None
     if not isinstance(yes_price_usd, (int, float)) or isinstance(yes_price_usd, bool):
         return None
-    if yes_price_usd <= 0 or yes_price_usd >= 1:
+    if not 0 < yes_price_usd < 1:
         return None
     if action == "bet_yes":
         payout = 1.0 if result == "yes" else 0.0
@@ -252,42 +330,97 @@ def paper_pnl_pct(action: str, yes_price_usd: float | None, result: str) -> floa
 def brier_score(yes_price_usd: float | None, result: str) -> float | None:
     if not isinstance(yes_price_usd, (int, float)) or isinstance(yes_price_usd, bool):
         return None
-    if not 0 <= yes_price_usd <= 1:
+    if not 0 < yes_price_usd < 1:
         return None
     actual = 1.0 if result == "yes" else 0.0
     return (float(yes_price_usd) - actual) ** 2
 
 
-def skip_label(excess: float | None) -> str | None:
-    """Negative excess means the favored side won and the skip held nothing."""
-    if excess is None or excess == 0:
+def skip_label(benchmark_return_pct: float | None) -> str | None:
+    """Label a skip from the benchmark, using the same thresholds as settle._label.
+
+    The benchmark holds the side the market priced as more likely, so a 0.90
+    favourite winning 11% is flat here, not a missed runner. Only a move past
+    settle's 2x entry or below half of it takes a label.
+    """
+
+    if benchmark_return_pct is None:
         return None
-    if excess < 0:
+    if benchmark_return_pct < _DUMP_PCT:
+        return "dump_avoided"
+    if benchmark_return_pct > _RUNNER_PCT:
         return "runner_missed"
-    return "dump_avoided"
+    return None
 
 
-def attribution_from_yes(case: Case, result: str) -> Attribution:
-    """Uses the store branch's benchmark. The implied probability is the stored YES price."""
+def attribution_for(case: Case, result: str | None) -> Attribution:
+    """Uses the store branch's prediction benchmark at the stored YES price."""
+
     from prior.services.benchmark import attribute
 
-    yes = case.snapshot.facts.get("yes_price_usd")
-    facts = dict(case.snapshot.facts)
-    if isinstance(yes, (int, float)) and not isinstance(yes, bool):
-        facts["implied_probability"] = float(yes)
-    view = case.model_copy(update={"snapshot": case.snapshot.model_copy(update={"facts": facts})})
-    return attribute(view, None, entry_price=None, exit_price=None, sol_exit=None, resolution=result)
+    yes = _number(case.snapshot.facts.get("yes_price_usd"))
+    inside = yes is not None and 0 < yes < 1
+    return attribute(
+        case,
+        None,
+        entry_price=None,
+        exit_price=None,
+        sol_exit=None,
+        resolution=result if inside else None,
+    )
 
 
-def outcome_for(
-    market: Market,
-    case_id: str,
+def _stored_close(case: Case) -> datetime | None:
+    raw = case.snapshot.facts.get("close_time")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return parse_utc(raw)
+    except ValueError:
+        return None
+
+
+def _settled_outcome(
+    case: Case,
+    result: str,
     fetched_at: datetime,
     *,
-    action: str | None = None,
-    yes_price_usd: float | None = None,
-    version: int = 1,
+    settled_at: datetime,
+    version: int,
+    settled_by: str,
 ) -> Outcome | None:
+    if result not in ("yes", "no"):
+        return None
+    yes = _number(case.snapshot.facts.get("yes_price_usd"))
+    yes_price = float(yes) if yes is not None and 0 < yes < 1 else None
+    attribution = attribution_for(case, result)
+    pnl_pct = 0.0 if case.action == "skip" else paper_pnl_pct(case.action, yes_price, result)
+    label = "resolved_yes" if result == "yes" else "resolved_no"
+    if case.action == "skip":
+        upgraded = skip_label(attribution.benchmark_return_pct)
+        if upgraded is not None:
+            label = upgraded
+    return Outcome(
+        case_id=case.id,
+        version=version,
+        settled_at=settled_at,
+        settled_by=settled_by,
+        label=label,
+        pnl_usd=None,
+        pnl_pct=pnl_pct,
+        brier=brier_score(yes_price, result),
+        price_path={},
+        known_at=fetched_at,
+        status="settled",
+        attribution=attribution,
+        inputs=(),
+        synthetic=case.synthetic,
+    )
+
+
+def outcome_for(case: Case, market: Market, fetched_at: datetime, *, version: int = 1) -> Outcome | None:
+    """A settled outcome for one case, known at the fetch time that observed the result."""
+
     if market.result not in ("yes", "no"):
         return None
     fetched = as_utc(fetched_at)
@@ -295,23 +428,13 @@ def outcome_for(
         settled_at = market.resolve_at
     else:
         settled_at = fetched
-    pnl_pct = None
-    if action is not None and market.result in ("yes", "no"):
-        pnl_pct = paper_pnl_pct(action, yes_price_usd, market.result)
-    brier = brier_score(yes_price_usd, market.result) if market.result in ("yes", "no") else None
-    return Outcome(
-        case_id=case_id,
-        version=version,
+    return _settled_outcome(
+        case,
+        market.result,
+        fetched,
         settled_at=settled_at,
+        version=version,
         settled_by="resolution",
-        label="resolved_yes" if market.result == "yes" else "resolved_no",
-        pnl_usd=None,
-        pnl_pct=pnl_pct,
-        brier=brier,
-        known_at=fetched,
-        status="settled",
-        inputs=(),
-        synthetic=False,
     )
 
 
@@ -376,17 +499,16 @@ class JupiterClient:
 
 
 class CoinGeckoSpot:
-    def __init__(self, transport: Transport) -> None:
+    def __init__(self, transport: Transport, now: Clock) -> None:
         self._transport = transport
+        self._now = now
 
-    def sol_usd(self) -> float | None:
+    def sol_usd(self) -> tuple[float | None, datetime]:
         payload = self._transport(COINGECKO_SPOT)
-        return sol_price_from_coingecko(payload)
+        return sol_price_from_coingecko(payload), self._now()
 
 
-def _record_pair(
-    store: Store,
-    prior_record: Callable[[Case], Case],
+def _decided_cases(
     market: Market,
     seen_at: datetime,
     decided_at: datetime,
@@ -396,9 +518,9 @@ def _record_pair(
 ) -> tuple[Case, Case]:
     facts = facts_for(market, sol_price_usd)
     yes = facts["yes_price_usd"]
-    recall_action, recall_why = decide(yes if isinstance(yes, float) else None, recall_hint)
-    base_action, base_why = decide(yes if isinstance(yes, float) else None, None)
-    recorded_at = decided_at
+    yes_price = float(yes) if isinstance(yes, float) else None
+    recall_action, recall_why = decide(yes_price, recall_hint)
+    base_action, base_why = decide(yes_price, None)
     instrument = Instrument(
         chain="solana",
         mint=market.market_id,
@@ -418,7 +540,7 @@ def _record_pair(
         snapshot=snapshot,
         reasoning=recall_why + " Paper decision, not a fill.",
         recalled=recalled,
-        recorded_at=recorded_at,
+        recorded_at=decided_at,
         known_at=decided_at,
         inputs=(),
         synthetic=False,
@@ -434,14 +556,12 @@ def _record_pair(
         snapshot=snapshot,
         reasoning=base_why + " No Prior recall. Paper decision, not a fill.",
         recalled=None,
-        recorded_at=recorded_at,
+        recorded_at=decided_at,
         known_at=decided_at,
         inputs=(),
         synthetic=False,
     )
-    stored_recall = prior_record(recall_case)
-    stored_base = store.record_case(baseline)
-    return stored_recall, stored_base
+    return recall_case, baseline
 
 
 def run_cycle(
@@ -454,32 +574,42 @@ def run_cycle(
 ) -> dict[str, Any]:
     errors: list[str] = []
     seen: list[Market] = []
-    for category in ("crypto", "sports", "esports"):
+    fetched_times: list[datetime] = []
+    for category in CATEGORIES:
         try:
-            payload, _fetched = jupiter.list_events(provider="polymarket", category=category)
+            payload, fetched = jupiter.list_events(provider="polymarket", category=category)
         except RuntimeError as exc:
             errors.append(str(exc))
             continue
-        seen.extend(markets_from_events(payload))
+        fetched_times.append(as_utc(fetched))
+        seen.extend(markets_from_events(payload, category=category))
     sol_price: float | None
     try:
-        sol_price = spot.sol_usd()
+        sol_price, spot_fetched = spot.sol_usd()
     except RuntimeError as exc:
         errors.append(str(exc))
         sol_price = None
+    else:
+        fetched_times.append(as_utc(spot_fetched))
     decided_at = now()
-    fetched_at = decided_at
-    chosen = select_markets(tuple(seen), decided_at)
+    fetched_at = min(fetched_times) if fetched_times else decided_at
+    end = window_end()
+    window_closed = decided_at > end
+    if window_closed:
+        errors.append(f"window_closed: the recording window ended at {end.isoformat()}.")
+    chosen = () if window_closed else select_markets(tuple(seen), decided_at, window_end_at=end)
     recorded: list[str] = []
+    recorded_markets: list[str] = []
     for market in chosen:
         recall_id = case_id_for("recall", market.market_id)
         base_id = case_id_for("baseline", market.market_id)
-        if _has_case(store, recall_id) or _has_case(store, base_id):
+        has_recall = _has_case(store, recall_id)
+        has_base = _has_case(store, base_id)
+        if has_recall and has_base:
             continue
-        snapshot = Snapshot(seen_at=fetched_at, facts=facts_for(market, sol_price))
         hint = recall_at(
             store,
-            snapshot,
+            Snapshot(seen_at=fetched_at, facts=facts_for(market, sol_price)),
             decided_at,
             agent_id=RECALL_AGENT,
         )
@@ -489,9 +619,7 @@ def run_cycle(
             retrieved=hint.retrieved,
             max_known_at=hint.max_known_at,
         )
-        _record_pair(
-            store,
-            store.record_case,
+        recall_case, base_case = _decided_cases(
             market,
             fetched_at,
             decided_at,
@@ -499,16 +627,21 @@ def run_cycle(
             hint.decision_hint,
             recalled,
         )
-        recorded.append(market.market_id)
+        if not has_recall:
+            store.record_case(recall_case)
+            recorded.append(recall_id)
+        if not has_base:
+            store.record_case(base_case)
+            recorded.append(base_id)
+        recorded_markets.append(market.market_id)
     outcomes = _pull_resolutions(store, jupiter, decided_at)
-    returns = backfill_returns(store, decided_at)
-    labels = label_skips(store, decided_at)
+    returns = backfill_returns(store, now())
     closes = [market.close_time for market in seen if market.close_time is not None and market.close_time > decided_at]
     soonest = min(closes) if closes else None
     in_window = [
         market
         for market in seen
-        if market.status == "open" and market.close_time is not None and decided_at < market.close_time <= WINDOW_END
+        if market.status == "open" and market.close_time is not None and decided_at < market.close_time <= end
     ]
     return {
         "fetched_at": fetched_at.isoformat().replace("+00:00", "Z"),
@@ -516,156 +649,107 @@ def run_cycle(
         "markets_seen": len(seen),
         "markets_open_in_window": len(in_window),
         "soonest_close": None if soonest is None else soonest.isoformat().replace("+00:00", "Z"),
-        "recorded_markets": recorded,
-        "recorded_cases": len(recorded) * 2,
+        "recorded_markets": recorded_markets,
+        "recorded_cases": len(recorded),
         "outcomes_written": outcomes,
-        "return_versions_written": returns["return_versions_written"],
-        "returns_missing_no_price": returns["returns_missing_no_price"],
-        "excess_return_versions": returns["excess_return_versions"],
-        "skip_labels_written": labels["skip_labels_written"],
-        "skips_left_unlabeled": labels["skips_left_unlabeled"],
+        "return_versions_written_total": returns["return_versions_written"],
+        "returns_missing_no_price_total": returns["returns_missing_no_price"],
         "sol_price_usd": sol_price,
         "sol_price_usd_status": "present" if sol_price is not None else "missing",
         "sol_price_attribution": COINGECKO_ATTRIBUTION if sol_price is not None else None,
+        "window_closed": window_closed,
         "errors": errors,
-        "window_end": WINDOW_END.isoformat().replace("+00:00", "Z"),
+        "window_end": end.isoformat().replace("+00:00", "Z"),
     }
 
 
 def _pull_resolutions(store: Store, jupiter: JupiterClient, as_of: datetime) -> int:
+    """Settle cases whose market has closed, once, with a bounded retry window."""
+
     written = 0
-    seen_markets: dict[str, tuple[Any, datetime]] = {}
+    seen_markets: dict[str, tuple[Any, datetime] | None] = {}
     for case in store.cases(as_of):
         if case.instrument.venue != "jupiter_predict" or not case.instrument.market_id:
             continue
         if case.outcome is not None and not isinstance(case.outcome, OutcomePending):
             continue
+        closed = _stored_close(case)
+        if closed is not None:
+            if closed > as_of:
+                continue
+            if as_of - closed > RESOLUTION_GRACE:
+                continue
         market_id = case.instrument.market_id
         if market_id not in seen_markets:
             try:
                 seen_markets[market_id] = jupiter.market(market_id)
             except RuntimeError:
-                continue
-        payload, fetched_at = seen_markets[market_id]
+                seen_markets[market_id] = None
+        fetched = seen_markets[market_id]
+        if fetched is None:
+            continue
+        payload, fetched_at = fetched
         market = parse_market(payload)
         if market is None or market.market_id != market_id:
             continue
-        if market.result not in ("yes", "no"):
+        try:
+            outcome = outcome_for(case, market, fetched_at)
+        except (PriorError, ValueError):
             continue
-        yes = case.snapshot.facts.get("yes_price_usd")
-        yes_price = yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None
-        outcome = outcome_for(
-            market,
-            case.id,
-            fetched_at,
-            action=case.action,
-            yes_price_usd=yes_price,
-        )
-        if outcome is None or market.result not in ("yes", "no"):
+        if outcome is None:
             continue
-        attribution = attribution_from_yes(case, market.result)
-        label = outcome.label
-        if case.action == "skip":
-            labeled = skip_label(attribution.excess_return_pct)
-            if labeled is not None:
-                label = labeled
-        outcome = outcome.model_copy(
-            update={
-                "attribution": attribution,
-                "label": label,
-                "pnl_pct": None if case.action == "skip" else attribution.decision_return_pct,
-                "brier": brier_score(yes_price, market.result),
-            }
-        )
         store.record_outcome(outcome)
         written += 1
     return written
 
 
-def _next_outcome(case: Case, fetched: datetime) -> Outcome | None:
-    if not isinstance(case.outcome, Outcome):
-        return None
-    if case.outcome.label not in ("resolved_yes", "resolved_no"):
-        return None
-    if case.outcome.attribution is not None and case.outcome.attribution.excess_return_pct is not None:
-        return None
-    result = "yes" if case.outcome.label == "resolved_yes" else "no"
-    attribution = attribution_from_yes(case, result)
-    if attribution.excess_return_pct is None:
-        return None
-    yes = case.snapshot.facts.get("yes_price_usd")
-    yes_price = yes if isinstance(yes, (int, float)) and not isinstance(yes, bool) else None
-    return Outcome(
-        case_id=case.id,
-        version=case.outcome.version + 1,
-        settled_at=case.outcome.settled_at,
-        settled_by="resolution",
-        label=case.outcome.label,
-        pnl_usd=None,
-        pnl_pct=None if case.action == "skip" else attribution.decision_return_pct,
-        brier=brier_score(yes_price, result),
-        known_at=fetched,
-        status="settled",
-        attribution=attribution,
-        inputs=(),
-        synthetic=False,
-    )
+_SETTLED_LABELS = ("resolved_yes", "resolved_no", "runner_missed", "dump_avoided")
 
 
-def label_skips(store: Store, now: datetime) -> dict[str, int]:
-    """Append a skip label from the stored excess. Does not touch bets or version 1."""
-    written = 0
-    unlabeled = 0
-    fetched = as_utc(now)
-    for case in store.cases(fetched):
-        if case.action != "skip" or case.instrument.venue != "jupiter_predict":
-            continue
-        if not isinstance(case.outcome, Outcome):
-            continue
-        if case.outcome.label in ("runner_missed", "dump_avoided"):
-            continue
-        excess = None if case.outcome.attribution is None else case.outcome.attribution.excess_return_pct
-        label = skip_label(excess)
-        if label is None:
-            unlabeled += 1
-            continue
-        store.record_outcome(
-            case.outcome.model_copy(
-                update={
-                    "version": case.outcome.version + 1,
-                    "label": label,
-                    "known_at": fetched,
-                    "settled_by": "resolution",
-                }
-            )
-        )
-        written += 1
-    return {"skip_labels_written": written, "skips_left_unlabeled": unlabeled}
+def _result_from_label(label: str) -> str:
+    return "yes" if label in ("resolved_yes", "runner_missed") else "no"
 
 
 def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
-    """Append a version that carries excess_return_pct. Never updates version 1."""
+    """Append one version with the return for a settled case that has none.
+
+    The stored YES price and the resolution are enough: no second quote, no
+    separate label pass. A case whose price is degenerate stays missing and is
+    named in the cycle summary.
+    """
+
     written = 0
     missing = 0
     fetched = as_utc(now)
     for case in store.cases(fetched):
-        if case.instrument.venue != "jupiter_predict" or not isinstance(case.outcome, Outcome):
+        outcome = case.outcome
+        if case.instrument.venue != "jupiter_predict" or not isinstance(outcome, Outcome):
             continue
-        if case.outcome.label not in ("resolved_yes", "resolved_no"):
+        if outcome.status != "settled" or outcome.pnl_pct is not None:
             continue
-        if case.outcome.attribution is not None and case.outcome.attribution.excess_return_pct is not None:
+        if outcome.label not in _SETTLED_LABELS:
             continue
-        outcome = _next_outcome(case, fetched)
-        if outcome is None:
+        yes = _number(case.snapshot.facts.get("yes_price_usd"))
+        if case.action != "skip" and (yes is None or not 0 < yes < 1):
             missing += 1
             continue
-        store.record_outcome(outcome)
+        try:
+            fixed = _settled_outcome(
+                case,
+                _result_from_label(outcome.label),
+                fetched,
+                settled_at=as_utc(outcome.settled_at),
+                version=outcome.version + 1,
+                settled_by=outcome.settled_by,
+            )
+        except (PriorError, ValueError):
+            fixed = None
+        if fixed is None:
+            missing += 1
+            continue
+        store.record_outcome(fixed)
         written += 1
-    return {
-        "return_versions_written": written,
-        "returns_missing_no_price": missing,
-        "excess_return_versions": written,
-    }
+    return {"return_versions_written": written, "returns_missing_no_price": missing}
 
 
 def _default_recall(store: Store, snapshot: Snapshot, as_of: datetime, *, agent_id: str) -> Any:
@@ -684,7 +768,7 @@ def live_cycle(db_path: Path | None = None) -> dict[str, Any]:
         summary = run_cycle(
             store,
             JupiterClient(transport, clock),
-            CoinGeckoSpot(transport),
+            CoinGeckoSpot(transport, clock),
             now=clock,
             recall_at=_default_recall,
         )
@@ -698,7 +782,10 @@ def live_cycle(db_path: Path | None = None) -> dict[str, Any]:
 
 
 def main() -> None:
-    print(json.dumps(live_cycle()))
+    summary = live_cycle()
+    print(json.dumps(summary))
+    if summary["window_closed"]:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

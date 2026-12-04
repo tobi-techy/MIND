@@ -7,13 +7,23 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from prior.core.models import Case, Outcome, RuleEffect, RuleVersion, Snapshot
+from prior.core.models import (
+    Attribution,
+    Case,
+    Instrument,
+    Outcome,
+    RuleEffect,
+    RuleVersion,
+    Snapshot,
+)
 from prior.core.time import parse_utc
 from prior.store.sqlite import Store
 from prior.adapters.jupiter_predict import (
     BASELINE_AGENT,
     RECALL_AGENT,
     WINDOW_END,
+    CoinGeckoSpot,
+    JupiterClient,
     backfill_returns,
     case_id_for,
     decide,
@@ -21,10 +31,11 @@ from prior.adapters.jupiter_predict import (
     markets_from_events,
     outcome_for,
     paper_pnl_pct,
-    skip_label,
+    brier_score,
     parse_market,
     run_cycle,
     select_markets,
+    skip_label,
     sol_price_from_coingecko,
 )
 from tests.prior_factory import case as fixture_case
@@ -32,6 +43,8 @@ from tests.prior_factory import utc
 
 T0 = utc(2026, 12, 3, 22, 0, 0)
 CLOSE = utc(2026, 12, 4, 18, 0, 0)
+EVENTS = "https://api.jup.ag/prediction/v1/events?provider=polymarket&category={}&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40"
+SPOT = "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd"
 
 
 def _event(market: dict, event_id: str = "POLY-1") -> dict:
@@ -69,6 +82,35 @@ def _market(**overrides: object) -> dict:
     return payload
 
 
+def _case(action: str, *, yes: float | None = 0.72, market_id: str = "POLY-1-0") -> Case:
+    facts: dict[str, object] = {
+        "price_usd": yes,
+        "yes_price_usd": yes,
+        "implied_probability": yes,
+        "sol_price_usd": 70.0,
+    }
+    return Case(
+        id=case_id_for("recall", market_id),
+        agent_id=RECALL_AGENT,
+        env="test",
+        kind="prediction",
+        action=action,
+        instrument=Instrument(
+            chain="solana",
+            mint=market_id,
+            symbol="Up",
+            market_id=market_id,
+            venue="jupiter_predict",
+        ),
+        decided_at=T0,
+        snapshot=Snapshot(seen_at=T0, facts=facts),
+        reasoning="test",
+        recorded_at=T0,
+        known_at=T0,
+        synthetic=False,
+    )
+
+
 class MapTransport:
     def __init__(self, routes: dict[str, object]) -> None:
         self.routes = routes
@@ -89,28 +131,58 @@ class ParserTests(unittest.TestCase):
         facts = facts_for(market, None)
         self.assertIsNone(facts["price_usd"])
         self.assertEqual(facts["price_usd_status"], "missing")
+        self.assertIsNone(facts["yes_price_usd"])
+        self.assertIsNone(facts["no_price_usd"])
+        self.assertEqual(facts["no_price_usd_status"], "missing")
+        self.assertEqual(facts["no_price_usd_source"], "missing")
+        self.assertIsNone(facts["implied_probability"])
         self.assertIsNone(facts["sol_price_usd"])
         self.assertEqual(facts["sol_price_usd_status"], "missing")
         self.assertNotIn("sol_price_attribution", facts)
         action, _why = decide(facts["yes_price_usd"], None)
         self.assertEqual(action, "skip")
 
+    def test_zero_price_is_absent_not_free(self) -> None:
+        market = parse_market(_market(pricing={"buyYesPriceUsd": 0, "buyNoPriceUsd": 0}))
+        assert market is not None
+        facts = facts_for(market, None)
+        self.assertIsNone(facts["yes_price_usd"])
+        self.assertEqual(facts["yes_price_usd_status"], "missing")
+        self.assertIsNone(facts["no_price_usd"])
+        self.assertEqual(facts["no_price_usd_source"], "missing")
+        self.assertEqual(decide(facts["yes_price_usd"], None)[0], "skip")
+        self.assertIsNone(paper_pnl_pct("bet_yes", 0, "yes"))
+        self.assertIsNone(brier_score(0, "yes"))
+
+    def test_a_whole_contract_is_not_a_quoted_price(self) -> None:
+        whole = parse_market(_market(pricing={"buyYesPriceUsd": 1_000_000}))
+        assert whole is not None
+        facts = facts_for(whole, None)
+        self.assertIsNone(facts["yes_price_usd"])
+        self.assertEqual(facts["yes_price_usd_status"], "missing")
+        self.assertIsNone(paper_pnl_pct("bet_yes", 1.0, "yes"))
+
+    def test_no_price_derives_from_yes_only_when_unquoted(self) -> None:
+        derived = parse_market(_market(pricing={"buyYesPriceUsd": 200000}))
+        assert derived is not None
+        facts = facts_for(derived, None)
+        self.assertAlmostEqual(facts["no_price_usd"], 0.8)
+        self.assertEqual(facts["no_price_usd_source"], "derived")
+        quoted = parse_market(_market())
+        assert quoted is not None
+        self.assertEqual(facts_for(quoted, None)["no_price_usd_source"], "quote")
+
     def test_absent_market_is_not_invented(self) -> None:
         self.assertIsNone(parse_market({"title": "Up", "status": "open"}))
         self.assertEqual(markets_from_events({"data": []}), ())
         self.assertIsNone(sol_price_from_coingecko({}))
-
-    def test_zero_price_is_present(self) -> None:
-        market = parse_market(_market(pricing={"buyYesPriceUsd": 0, "buyNoPriceUsd": 0}))
-        assert market is not None
-        facts = facts_for(market, 70.48)
-        self.assertEqual(facts["price_usd"], 0.0)
-        self.assertEqual(facts["price_usd_status"], "present")
-        self.assertEqual(facts["sol_price_usd"], 70.48)
-        self.assertEqual(facts["sol_price_attribution"], "Data by Coingecko API")
+        self.assertIsNone(sol_price_from_coingecko({"solana": {"usd": 0}}))
 
     def test_selects_only_open_markets_inside_the_window(self) -> None:
-        late = _market(marketId="POLY-late", closeTime=int(datetime(2026, 12, 9, 0, 0, tzinfo=timezone.utc).timestamp()))
+        late = _market(
+            marketId="POLY-late",
+            closeTime=int(datetime(2026, 12, 9, 0, 0, tzinfo=timezone.utc).timestamp()),
+        )
         past = _market(marketId="POLY-past", closeTime=int(utc(2026, 12, 1, 0, 0, 0).timestamp()))
         closed = _market(marketId="POLY-closed", status="closed")
         events = {
@@ -124,13 +196,45 @@ class ParserTests(unittest.TestCase):
         self.assertEqual([market.market_id for market in chosen], ["POLY-1-0"])
         self.assertLessEqual(chosen[0].close_time, WINDOW_END)
 
+    def test_select_shares_slots_across_categories(self) -> None:
+        soon = utc(2026, 12, 4, 1, 0, 0)
+        crypto = [
+            _market(marketId=f"CRYPTO-{index}", eventId=f"ce{index}", closeTime=int(soon.timestamp()))
+            for index in range(6)
+        ]
+        sports = [
+            _market(
+                marketId=f"SPORT-{index}",
+                eventId=f"se{index}",
+                closeTime=int((soon + timedelta(minutes=30 * (index + 1))).timestamp()),
+            )
+            for index in range(2)
+        ]
+        crypto_markets = markets_from_events(
+            {"data": [{"eventId": item["eventId"], "markets": [item]} for item in crypto]},
+            category="crypto",
+        )
+        sports_markets = markets_from_events(
+            {"data": [{"eventId": item["eventId"], "markets": [item]} for item in sports]},
+            category="sports",
+        )
+        chosen = select_markets(
+            crypto_markets + sports_markets,
+            T0,
+            limit=4,
+            categories=("crypto", "sports"),
+            window_end_at=WINDOW_END,
+        )
+        self.assertEqual(len(chosen), 4)
+        self.assertEqual(len([item for item in chosen if item.market_id.startswith("SPORT")]), 2)
+
 
 class OutcomeTests(unittest.TestCase):
     def test_known_at_is_fetch_time_and_close_time_is_not_used(self) -> None:
         fetched = utc(2026, 12, 4, 19, 0, 0)
         market = parse_market(_market(status="closed", result="yes", resolveAt=None))
         assert market is not None
-        outcome = outcome_for(market, "case_jpx_recall_POLY-1-0", fetched)
+        outcome = outcome_for(_case("bet_yes"), market, fetched)
         assert outcome is not None
         self.assertEqual(outcome.known_at, fetched)
         self.assertEqual(outcome.settled_at, fetched)
@@ -143,7 +247,7 @@ class OutcomeTests(unittest.TestCase):
         resolve = "2026-12-04T18:10:00.000Z"
         market = parse_market(_market(status="closed", result="no", resolveAt=resolve))
         assert market is not None
-        outcome = outcome_for(market, "case_1", fetched)
+        outcome = outcome_for(_case("bet_no", yes=0.2), market, fetched)
         assert outcome is not None
         self.assertEqual(outcome.settled_at, parse_utc(resolve))
         self.assertEqual(outcome.known_at, fetched)
@@ -153,7 +257,7 @@ class OutcomeTests(unittest.TestCase):
         fetched = utc(2026, 12, 4, 19, 0, 0)
         market = parse_market(_market(result="yes", resolveAt="2026-12-05T00:00:00Z"))
         assert market is not None
-        outcome = outcome_for(market, "case_1", fetched)
+        outcome = outcome_for(_case("bet_yes"), market, fetched)
         assert outcome is not None
         self.assertEqual(outcome.settled_at, fetched)
         self.assertEqual(outcome.known_at, fetched)
@@ -164,20 +268,61 @@ class OutcomeTests(unittest.TestCase):
         self.assertAlmostEqual(paper_pnl_pct("bet_no", 0.2, "no"), (1 - 0.8) / 0.8 * 100)
         self.assertEqual(paper_pnl_pct("bet_no", 0.2, "yes"), -100)
         self.assertIsNone(paper_pnl_pct("skip", 0.72, "yes"))
-        self.assertIsNone(paper_pnl_pct("bet_yes", 0, "yes"))
+        self.assertIsNone(paper_pnl_pct("bet_yes", 1.0, "yes"))
         self.assertIsNone(paper_pnl_pct("bet_yes", None, "yes"))
-        self.assertEqual(skip_label(-12.0), "runner_missed")
-        self.assertEqual(skip_label(12.0), "dump_avoided")
-        self.assertIsNone(skip_label(0))
+        self.assertAlmostEqual(brier_score(0.9, "yes"), 0.01)
+
+    def test_skip_labels_follow_the_two_x_and_half_thresholds(self) -> None:
+        self.assertEqual(skip_label(-100.0), "dump_avoided")
+        self.assertEqual(skip_label(101.0), "runner_missed")
+        self.assertIsNone(skip_label(-12.0))
+        self.assertIsNone(skip_label(11.1))
+        self.assertIsNone(skip_label(0.0))
         self.assertIsNone(skip_label(None))
+
+    def test_a_skip_at_a_090_yes_price_that_wins_is_not_runner_missed(self) -> None:
+        fetched = utc(2026, 12, 4, 19, 0, 0)
+        case = _case("skip", yes=0.9)
+        market = parse_market(_market(result="yes", status="closed"))
+        assert market is not None
+        outcome = outcome_for(case, market, fetched)
+        assert outcome is not None
+        self.assertEqual(outcome.label, "resolved_yes")
+        assert outcome.attribution is not None
+        self.assertAlmostEqual(outcome.pnl_pct or 0, 0.0, places=6)
+        self.assertAlmostEqual(outcome.attribution.benchmark_return_pct or 0, 100 / 9, places=4)
+        self.assertGreater(outcome.attribution.excess_return_pct or 0, -50)
+
+    def test_a_skip_at_a_090_yes_price_that_loses_is_dump_avoided(self) -> None:
+        fetched = utc(2026, 12, 4, 19, 0, 0)
+        case = _case("skip", yes=0.9)
+        market = parse_market(_market(result="no", status="closed"))
+        assert market is not None
+        outcome = outcome_for(case, market, fetched)
+        assert outcome is not None
+        self.assertEqual(outcome.label, "dump_avoided")
+
+    def test_bets_keep_resolved_labels(self) -> None:
+        fetched = utc(2026, 12, 4, 19, 0, 0)
+        for action, result, label in (
+            ("bet_yes", "yes", "resolved_yes"),
+            ("bet_yes", "no", "resolved_no"),
+            ("bet_no", "no", "resolved_no"),
+            ("bet_no", "yes", "resolved_yes"),
+        ):
+            market = parse_market(_market(result=result, status="closed"))
+            assert market is not None
+            outcome = outcome_for(_case(action), market, fetched)
+            assert outcome is not None
+            self.assertEqual(outcome.label, label)
 
     def test_unresolved_and_cancelled_write_nothing(self) -> None:
         fetched = utc(2026, 12, 4, 19, 0, 0)
         open_market = parse_market(_market())
         cancelled = parse_market(_market(status="cancelled", result=None))
         assert open_market is not None and cancelled is not None
-        self.assertIsNone(outcome_for(open_market, "case_1", fetched))
-        self.assertIsNone(outcome_for(cancelled, "case_1", fetched))
+        self.assertIsNone(outcome_for(_case("bet_yes"), open_market, fetched))
+        self.assertIsNone(outcome_for(_case("bet_yes"), cancelled, fetched))
 
 
 class CycleTests(unittest.TestCase):
@@ -195,30 +340,26 @@ class CycleTests(unittest.TestCase):
 
         return Prior(store).recall(snapshot, as_of, agent_id=agent_id)
 
-    def test_two_arms_share_the_checklist(self) -> None:
-        transport = MapTransport(
-            {
-                "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=crypto&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": _event(
-                    _market()
-                ),
-                "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=sports&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": {
-                    "data": []
-                },
-                "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=esports&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": {
-                    "data": []
-                },
-                "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd": {"solana": {"usd": 70.48}},
-            }
-        )
-        from prior.adapters.jupiter_predict import CoinGeckoSpot, JupiterClient
+    def _routes(self) -> dict[str, object]:
+        return {
+            EVENTS.format("crypto"): _event(_market()),
+            EVENTS.format("sports"): {"data": []},
+            EVENTS.format("esports"): {"data": []},
+            SPOT: {"solana": {"usd": 70.48}},
+        }
 
-        summary = run_cycle(
+    def _cycle(self, transport: MapTransport, at: datetime) -> dict:
+        return run_cycle(
             self.store,
-            JupiterClient(transport, lambda: self.now),
-            CoinGeckoSpot(transport),
-            now=lambda: self.now,
+            JupiterClient(transport, lambda: at),
+            CoinGeckoSpot(transport, lambda: at),
+            now=lambda: at,
             recall_at=self._recall,
         )
+
+    def test_two_arms_share_the_checklist(self) -> None:
+        transport = MapTransport(self._routes())
+        summary = self._cycle(transport, self.now)
         self.assertEqual(summary["recorded_cases"], 2)
         self.assertEqual(summary["sol_price_usd"], 70.48)
         recall = self.store.decision_record(case_id_for("recall", "POLY-1-0"))
@@ -263,29 +404,8 @@ class CycleTests(unittest.TestCase):
                 synthetic=True,
             )
         )
-        transport = MapTransport(
-            {
-                "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=crypto&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": _event(
-                    _market()
-                ),
-                "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=sports&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": {
-                    "data": []
-                },
-                "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=esports&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": {
-                    "data": []
-                },
-                "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd": {},
-            }
-        )
-        from prior.adapters.jupiter_predict import CoinGeckoSpot, JupiterClient
-
-        run_cycle(
-            self.store,
-            JupiterClient(transport, lambda: self.now),
-            CoinGeckoSpot(transport),
-            now=lambda: self.now,
-            recall_at=self._recall,
-        )
+        transport = MapTransport({**self._routes(), SPOT: {}})
+        self._cycle(transport, self.now)
         recall = self.store.decision_record(case_id_for("recall", "POLY-1-0"))
         baseline = self.store.decision_record(case_id_for("baseline", "POLY-1-0"))
         self.assertEqual(recall.action, "skip")
@@ -296,41 +416,15 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(baseline.agent_id, BASELINE_AGENT)
 
     def test_second_cycle_does_not_duplicate_and_writes_outcome(self) -> None:
-        open_payload = _event(_market())
-        routes: dict[str, object] = {
-            "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=crypto&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": open_payload,
-            "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=sports&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": {
-                "data": []
-            },
-            "https://api.jup.ag/prediction/v1/events?provider=polymarket&category=esports&includeMarkets=true&filter=live&sortBy=beginAt&sortDirection=desc&start=0&end=40": {
-                "data": []
-            },
-            "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd": {"solana": {"usd": 70.0}},
-            "https://api.jup.ag/prediction/v1/markets/POLY-1-0": _market(),
-        }
-        transport = MapTransport(routes)
-        from prior.adapters.jupiter_predict import CoinGeckoSpot, JupiterClient
-
-        first = run_cycle(
-            self.store,
-            JupiterClient(transport, lambda: self.now),
-            CoinGeckoSpot(transport),
-            now=lambda: self.now,
-            recall_at=self._recall,
-        )
+        transport = MapTransport({**self._routes(), "https://api.jup.ag/prediction/v1/markets/POLY-1-0": _market()})
+        first = self._cycle(transport, self.now)
         later = T0 + timedelta(days=1)
         transport.routes["https://api.jup.ag/prediction/v1/markets/POLY-1-0"] = _market(
             status="closed",
             result="yes",
             resolveAt="2026-12-04T18:10:00Z",
         )
-        second = run_cycle(
-            self.store,
-            JupiterClient(transport, lambda: later),
-            CoinGeckoSpot(transport),
-            now=lambda: later,
-            recall_at=self._recall,
-        )
+        second = self._cycle(transport, later)
         self.assertEqual(first["recorded_cases"], 2)
         self.assertEqual(second["recorded_cases"], 0)
         self.assertEqual(second["outcomes_written"], 2)
@@ -341,9 +435,7 @@ class CycleTests(unittest.TestCase):
             self.assertEqual(outcome.settled_at, parse_utc("2026-12-04T18:10:00Z"))
             self.assertEqual(outcome.label, "resolved_yes")
         self.assertEqual(len(self.store.cases(later)), 2)
-        visible = self.store.outcomes(later)
-        self.assertEqual(len(visible), 2)
-        for item in visible:
+        for item in self.store.outcomes(later):
             self.assertIsNotNone(item.pnl_pct)
             self.assertIsNone(item.pnl_usd)
             self.assertIsNotNone(item.attribution)
@@ -351,3 +443,79 @@ class CycleTests(unittest.TestCase):
             self.assertEqual(item.attribution.benchmark, "implied_probability")
             self.assertIsNone(item.attribution.intent_met)
             self.assertIsNone(item.attribution.execution_cost_pct)
+
+    def test_closed_market_is_not_polled_again(self) -> None:
+        transport = MapTransport({**self._routes(), "https://api.jup.ag/prediction/v1/markets/POLY-1-0": _market()})
+        self._cycle(transport, self.now)
+        later = T0 + timedelta(days=1)
+        transport.routes["https://api.jup.ag/prediction/v1/markets/POLY-1-0"] = _market(status="closed", result="yes")
+        self._cycle(transport, later)
+        transport.calls.clear()
+        third = self._cycle(transport, later + timedelta(minutes=15))
+        self.assertEqual(third["outcomes_written"], 0)
+        self.assertEqual([url for url in transport.calls if "/markets/" in url], [])
+
+
+class BackfillTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.dir.name) / "prior.db")
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.dir.cleanup()
+
+    def test_a_v1_without_a_return_gains_one_version(self) -> None:
+        case = _case("skip", yes=0.9)
+        self.store.record_case(case)
+        self.store.record_outcome(
+            Outcome(
+                case_id=case.id,
+                version=1,
+                settled_at=T0,
+                settled_by="resolution",
+                label="runner_missed",
+                known_at=T0,
+                status="settled",
+                attribution=Attribution(
+                    benchmark="implied_probability",
+                    benchmark_return_pct=100 / 9,
+                    excess_return_pct=-100 / 9,
+                    decision_return_pct=0.0,
+                ),
+                synthetic=False,
+            )
+        )
+        summary = backfill_returns(self.store, T0 + timedelta(minutes=5))
+        self.assertEqual(summary["return_versions_written"], 1)
+        self.assertEqual(summary["returns_missing_no_price"], 0)
+        latest = self.store.latest_outcome(case.id)
+        assert latest is not None
+        self.assertEqual(latest.version, 2)
+        self.assertEqual(latest.label, "resolved_yes")
+        self.assertEqual(latest.settled_by, "resolution")
+        self.assertEqual(latest.settled_at, T0)
+        self.assertEqual(latest.pnl_pct, 0.0)
+
+    def test_a_settled_case_without_a_price_stays_missing(self) -> None:
+        case = _case("bet_yes", yes=None)
+        self.store.record_case(case)
+        self.store.record_outcome(
+            Outcome(
+                case_id=case.id,
+                version=1,
+                settled_at=T0,
+                settled_by="resolution",
+                label="resolved_yes",
+                known_at=T0,
+                status="settled",
+                synthetic=False,
+            )
+        )
+        summary = backfill_returns(self.store, T0 + timedelta(minutes=5))
+        self.assertEqual(summary["return_versions_written"], 0)
+        self.assertEqual(summary["returns_missing_no_price"], 1)
+        latest = self.store.latest_outcome(case.id)
+        assert latest is not None
+        self.assertEqual(latest.version, 1)
+        self.assertIsNone(latest.pnl_pct)

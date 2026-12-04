@@ -1,31 +1,97 @@
 ---
 title: "REST API"
-description: "The hosted /v1 API for record, recall, cases and replay, with scoped test and live keys. Coming soon."
+description: "Run the Prior API on your own SQLite store for record, recall, cases, rules, memory and keys, with scoped test and live keys. The hosted API is not live yet."
 icon: "globe"
-tag: "Coming"
+tag: "Self-hosted"
 ---
 
 <Warning>
-The REST API isn't live yet. The Python client already speaks it, so code written against `Prior(api_key=...)` will work when it ships. This reference will be generated from the OpenAPI spec.
+The hosted API at `https://api.prior.dev/v1` isn't live yet. You can run the same API yourself today on a local store.
 </Warning>
 
-## Planned basics
+## Run the server
 
-- Base URL `https://api.prior.dev/v1`
-- `Authorization: Bearer pr_test_...` or `pr_live_...`
-- Scopes: `record`, `recall`, `read`
-- Every response has a `trace_id`
-- Every read takes `as_of`
+```bash
+python -m prior.api --db ./prior.db --host 127.0.0.1 --port 8000
+```
 
-## Planned endpoints
+`--db` defaults to `prior.db`, `--host` to `127.0.0.1` and `--port` to `8000`. The server speaks plain HTTP, so it has no TLS of its own: keep it on the loopback address, or put it behind a proxy that terminates TLS.
+
+Point the Python client at it with `base_url`:
+
+```python
+from prior.sdk import Prior
+
+prior = Prior(api_key="pr_test_...", base_url="http://127.0.0.1:8000/v1")
+```
+
+## Keys
+
+Every route except `/health` needs `Authorization: Bearer pr_test_...` or `pr_live_...`. A missing or revoked key returns `401`. A key without the route's scope returns `403`. A key with the `admin` scope passes every scope check.
+
+Scopes are `record`, `recall`, `read` and `admin`. Issue the first key from Python:
+
+```python
+from datetime import datetime, timezone
+from prior.store import Store
+
+store = Store("./prior.db")
+key, token = store.issue_key(
+    name="bot",
+    env="test",
+    scopes=("record", "recall", "read", "admin"),
+    agent_id="memecoin-bot",
+    synthetic=True,
+    now=datetime.now(timezone.utc),
+)
+print(token)  # shown once
+```
+
+After that, an `admin` key can issue and revoke keys with `POST /keys` and `POST /keys/{key_id}/revoke`. A key only sees its own agent's data: list routes filter on the key's `agent_id`.
+
+## Basics
+
+- Every route works with and without the `/v1` prefix. `/cases` and `/v1/cases` are the same handler.
+- Reads take `as_of`, an ISO-8601 time or a UTC date. When you leave it out, the server uses the current time.
+- Lists return `{ "items", "next_cursor", "trace_id" }`. `limit` defaults to `50` and is capped at `200`. Pass a row's `id` as `cursor` to page on from it; a cursor that is not in the list is a `400`.
+- Send `Idempotency-Key` on a `POST` to make retries safe. The same key with the same body returns the stored response. The same key with a different body returns `409`. `POST /keys` is the one exception: it is never replayed.
+- Errors return `{ "error": { "type", "message", "field" } }`. `field` is present only when the error names one. `not_found` is `404`, `conflict` is `409`, `forbidden_scope` is `403`, `unauthorized` is `401`, and every other error is `400`.
+
+## Endpoints
 
 | Method | Path | Scope |
 |---|---|---|
+| `GET` | `/health` | none |
 | `POST` | `/cases` | record |
-| `POST` | `/recall` | recall |
 | `GET` | `/cases` | read |
 | `GET` | `/cases/{id}` | read |
+| `GET` | `/cases/{id}/lineage` | read |
 | `POST` | `/cases/{id}/replay` | read |
-| `POST` | `/mcp` | recall, record |
+| `POST` | `/recall` | recall |
+| `GET` | `/rules` | read |
+| `GET` | `/rules/{id}` | read |
+| `POST` | `/rules/{id}/approve` | admin |
+| `POST` | `/rules/{id}/pause` | admin |
+| `GET` | `/memory` | read |
+| `GET` | `/memory/{id}` | read |
+| `POST` | `/memory/{id}/promote` | admin |
+| `POST` | `/memory/{id}/revoke` | admin |
+| `GET` | `/subjects` | read |
+| `GET` | `/subjects/{id}` | read |
+| `GET` | `/checkbacks` | read |
+| `GET` | `/adapters` | read |
+| `GET` | `/overview` | read |
+| `GET` | `/usage` | read |
+| `GET` | `/evals/latest` | read |
+| `GET` | `/keys` | read |
+| `POST` | `/keys` | admin |
+| `POST` | `/keys/{key_id}/revoke` | admin |
+| `POST` | `/mcp` | see [Prior MCP server](/agents/mcp) |
 
-`/mcp` is live: it serves the hosted MCP server over streamable HTTP, described in [Prior MCP server](/agents/mcp). The `/v1` endpoints above are still planned.
+`GET /health` returns `status`, `version` and `as_of` only. `/evals/latest` returns the newest eval report visible at `as_of`, or `404` when none is.
+
+`POST /mcp` is the hosted MCP transport, described in [Prior MCP server](/agents/mcp). It takes a `pr_` key and checks each tool's own scopes.
+
+## Lookahead audit over HTTP
+
+`POST /cases/{id}/replay` replays the case from its stored snapshot and returns the audit: whether the decision reproduces, the cutoff it replayed at, the newest memory item it used, and every violation. A `violation` in the response means some retrieved item was not known at the cutoff, which the store should never allow.

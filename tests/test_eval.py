@@ -25,8 +25,10 @@ from prior.services.evals import (
     CONTROL_ARMS,
     TREATMENT,
     TREATMENT_ARMS,
+    _deltas,
     walk_forward,
 )
+from prior.services.policy import PROCEED, SKIP
 from prior.store.sqlite import Store
 from tests.prior_factory import AGENT, MINT, SYMBOL, case, outcome, utc
 
@@ -173,7 +175,7 @@ class WalkForwardFixtureTests(unittest.TestCase):
         self.assertEqual(first.holdout, second.holdout)
         self.assertEqual(first.disagreements, second.disagreements)
         delta = first.deltas[f"{TREATMENT} - {BASELINE}"]
-        self.assertEqual(set(delta), {"mean_excess_pct", "ci_low", "ci_high"})
+        self.assertEqual(set(delta), {"mean_excess_pct", "ci_low", "ci_high", "dropped_pair_count"})
         self.assertLessEqual(delta["ci_low"], delta["mean_excess_pct"])
         self.assertLessEqual(delta["mean_excess_pct"], delta["ci_high"])
 
@@ -398,6 +400,23 @@ def unpriced(case_id: str, when):
     return item, record
 
 
+def decided(pairs):
+    """The tick book's cases with their outcomes attached, as the store hands them back."""
+
+    return tuple(item.model_copy(update={"outcome": record}) for item, record in pairs)
+
+
+def tick_pairs():
+    """The 11:02Z shape: eight proceeded at excess 0, four skips carrying +100, +100, -58.7302, -61.2903."""
+
+    pairs = [taken(f"under_{index}", WHEN + timedelta(hours=index), excess=0.0) for index in range(8)]
+    pairs += [
+        counterfactual(f"skip_{index}", WHEN + timedelta(hours=8 + index), benchmark_return_pct=benchmark)
+        for index, benchmark in enumerate((-100.0, -100.0, 58.7302, 61.2903))
+    ]
+    return pairs
+
+
 class TakenPositionTests(unittest.TestCase):
     """An excess enters the proceeded mean only when the decision being evaluated took the position."""
 
@@ -431,6 +450,59 @@ class TakenPositionTests(unittest.TestCase):
         self.assertEqual(metrics["mean_excess_when_proceed"], 0.0)
         self.assertEqual(metrics["total_excess_pct"], 0.0)
         self.assertEqual(metrics["win_rate"], 0.0)
+
+    def test_the_paired_delta_does_not_price_a_skip_as_a_trade(self) -> None:
+        cases = decided(tick_pairs())
+        decisions = {
+            BASELINE: {case.id: (PROCEED, 1.0) for case in cases},
+            TREATMENT: {
+                case.id: (SKIP, 0.0) if case.action == "skip" else (PROCEED, 1.0) for case in cases
+            },
+        }
+        delta = _deltas(cases, decisions, seed=0)[f"{TREATMENT} - {BASELINE}"]
+        self.assertEqual(delta["mean_excess_pct"], 0.0)
+        self.assertEqual(delta["ci_low"], 0.0)
+        self.assertEqual(delta["ci_high"], 0.0)
+        self.assertEqual(delta["dropped_pair_count"], 4)
+
+    def test_the_delta_in_the_eval_carries_the_pair_count_it_dropped(self) -> None:
+        delta = walk_forward(self._store(tick_pairs()), now=AS_OF, agent_id=AGENT, seed=0).deltas[
+            f"{TREATMENT} - {BASELINE}"
+        ]
+        self.assertEqual(delta["dropped_pair_count"], 4)
+        self.assertEqual(delta["mean_excess_pct"], 0.0)
+
+    def test_a_pair_drops_when_either_arm_cannot_price_it_and_the_count_says_how_many(self) -> None:
+        win, win_outcome = settled("take_win", WHEN, loss=False)
+        loss, loss_outcome = settled("take_loss", WHEN + timedelta(hours=1), loss=True)
+        recorded_skip, skip_outcome = counterfactual(
+            "recorded_skip", WHEN + timedelta(hours=2), benchmark_return_pct=-100.0
+        )
+        unpriced_take, unpriced_outcome = unpriced("unpriced_take", WHEN + timedelta(hours=3))
+        win = win.model_copy(update={"outcome": win_outcome})
+        loss = loss.model_copy(update={"outcome": loss_outcome})
+        recorded_skip = recorded_skip.model_copy(update={"outcome": skip_outcome})
+        unpriced_take = unpriced_take.model_copy(update={"outcome": unpriced_outcome})
+        decisions = {
+            BASELINE: {
+                win.id: (PROCEED, 1.0),
+                loss.id: (PROCEED, 1.0),
+                recorded_skip.id: (PROCEED, 1.0),
+                unpriced_take.id: (PROCEED, 1.0),
+            },
+            TREATMENT: {
+                win.id: (PROCEED, 1.0),
+                loss.id: (SKIP, 0.0),
+                recorded_skip.id: (PROCEED, 1.0),
+                unpriced_take.id: (SKIP, 0.0),
+            },
+        }
+        cases = (win, loss, recorded_skip, unpriced_take)
+        delta = _deltas(cases, decisions, seed=0)[f"{TREATMENT} - {BASELINE}"]
+        self.assertEqual(delta["dropped_pair_count"], 2)
+        self.assertAlmostEqual(delta["mean_excess_pct"], 2.5)
+        self.assertLessEqual(delta["ci_low"], delta["mean_excess_pct"])
+        self.assertLessEqual(delta["mean_excess_pct"], delta["ci_high"])
 
     def test_a_skip_changes_no_proceeded_figure(self) -> None:
         under = [taken(f"under_{index}", WHEN + timedelta(hours=index), excess=float(index)) for index in range(8)]

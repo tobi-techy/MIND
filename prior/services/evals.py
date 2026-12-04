@@ -179,11 +179,15 @@ def _holdout_count(total: int) -> int:
     return min(max(1, round(HOLDOUT_FRACTION * total)), total - 1)
 
 
-def _deltas(cases: tuple[Case, ...], decisions: dict[str, Decisions], *, seed: int) -> dict[str, dict[str, float | None]]:
+def _deltas(
+    cases: tuple[Case, ...], decisions: dict[str, Decisions], *, seed: int
+) -> dict[str, dict[str, float | int | None]]:
+    """The paired delta on the positions each arm took, with every pair it could not price counted."""
+
     pairs: list[tuple[Case, float, float]] = []
     for case in cases:
-        base = _weighted(case, decisions[BASELINE][case.id])
-        treat = _weighted(case, decisions[TREATMENT][case.id])
+        base = _taken(case, decisions[BASELINE][case.id])
+        treat = _taken(case, decisions[TREATMENT][case.id])
         if base is None or treat is None:
             continue
         pairs.append((case, base, treat))
@@ -195,7 +199,14 @@ def _deltas(cases: tuple[Case, ...], decisions: dict[str, Decisions], *, seed: i
         return {}
     observed = treat_mean - base_mean
     low, high = _bootstrap(pairs, seed=seed)
-    return {f"{TREATMENT} - {BASELINE}": {"mean_excess_pct": observed, "ci_low": low, "ci_high": high}}
+    return {
+        f"{TREATMENT} - {BASELINE}": {
+            "mean_excess_pct": observed,
+            "ci_low": low,
+            "ci_high": high,
+            "dropped_pair_count": len(cases) - len(pairs),
+        }
+    }
 
 
 def _bootstrap(pairs: list[tuple[Case, float, float]], *, seed: int) -> tuple[float, float]:

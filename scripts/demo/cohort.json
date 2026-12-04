@@ -1,0 +1,115 @@
+{
+  "verified_at": "2026-12-04T15:23:11.689252Z",
+  "source": "coingecko_onchain",
+  "attribution": "Data by Coingecko API",
+  "tokens": [
+    {
+      "mint": "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+      "symbol": "ZEC",
+      "pool": "2TAgfogn8JRwwTnsGKUa6WUT5Xdv1iMEzfEDMor68X9C",
+      "dex": "orca",
+      "pair": "ZEC / SOL",
+      "verified_price_usd": 900.916877672,
+      "verified_liquidity_usd": 6658754.87
+    },
+    {
+      "mint": "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN",
+      "symbol": "TRUMP",
+      "pool": "3C5YE97HADPDxZehYq9Cis8AXr9aNyrUsczKzE1nDbW9",
+      "dex": "meteora",
+      "pair": "TRUMP / USDC",
+      "verified_price_usd": 0.7925429021,
+      "verified_liquidity_usd": 4388618.26
+    },
+    {
+      "mint": "CARDSccUMFKoPRZxt5vt3ksUbxEFEcnZ3H2pd3dKxYjp",
+      "symbol": "CARDS",
+      "pool": "HnhpJPJgBG2KwniMTNW8cVBHvk1hFog3RC3kjnyc23tD",
+      "dex": "raydium-clmm",
+      "pair": "CARDS / USDC",
+      "verified_price_usd": 0.1447913042,
+      "verified_liquidity_usd": 4080654.21
+    },
+    {
+      "mint": "98sMhvDwXj1RQi5c5Mndm3vPe9cBqPrbLaufMXFNMh5g",
+      "symbol": "HYPE",
+      "pool": "6oQ9wVex4mKZti2GsGCfD8FWTMMC9PLQkztRU5cd6MK8",
+      "dex": "meteora",
+      "pair": "HYPE / SOL",
+      "verified_price_usd": 61.9920064667,
+      "verified_liquidity_usd": 3247345.89
+    },
+    {
+      "mint": "6GmAFSYs4gk3FDao5FzzySQpPZaWsa4rUJHacpMpUNgx",
+      "symbol": "STONK",
+      "pool": "zxTpi4BtaWX3mgdAPoezkMD1hxx8CdeCfrqXMWvSCLX",
+      "dex": "meteora",
+      "pair": "STONK / SOL",
+      "verified_price_usd": 0.0513002997,
+      "verified_liquidity_usd": 2478824.54
+    },
+    {
+      "mint": "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+      "symbol": "WETH",
+      "pool": "HktfL7iwGKT5QHjywQkcDnZXScoh811k7akrMZJkCcEF",
+      "dex": "orca",
+      "pair": "WETH / SOL",
+      "verified_price_usd": 1558.3171880262,
+      "verified_liquidity_usd": 2093141.23
+    },
+    {
+      "mint": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+      "symbol": "USELESS",
+      "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+      "dex": "raydium",
+      "pair": "USELESS / SOL",
+      "verified_price_usd": 0.0786276475,
+      "verified_liquidity_usd": 2022342.08
+    },
+    {
+      "mint": "5UUH9RTDiSpq6HKS6bp4NdU9PNJpXRXuiw6ShBTBhgH2",
+      "symbol": "TROLL",
+      "pool": "4w2cysotX6czaUGmmWg13hDpY4QEMG2CzeKYEQyK9Ama",
+      "dex": "pumpswap",
+      "pair": "TROLL / SOL",
+      "verified_price_usd": 0.0202280696,
+      "verified_liquidity_usd": 1104968.47
+    },
+    {
+      "mint": "6AJcP7wuLwmRYLBNbi825wgguaPsWzPBEHcHndpRpump",
+      "symbol": "VINE",
+      "pool": "58fzJMbX5PatnfJPqWWsqkVFPRKptkbb5r2vCw4Qq3z9",
+      "dex": "raydium",
+      "pair": "VINE / SOL",
+      "verified_price_usd": 0.0077841519,
+      "verified_liquidity_usd": 908842.27
+    },
+    {
+      "mint": "Ai66LHZG9MCzg1WKdawwqduVAXpNDUuV8M3uyq5ppump",
+      "symbol": "CATE",
+      "pool": "HMzvsEEmtzHhvZNw9uwbaG85HCTmFnkbhzUx16cy7ca3",
+      "dex": "pumpswap",
+      "pair": "CATE / SOL",
+      "verified_price_usd": 0.0183459249,
+      "verified_liquidity_usd": 822803.67
+    },
+    {
+      "mint": "9cRCn9rGT8V2imeM2BaKs13yhMEais3ruM3rPvTGpump",
+      "symbol": "ANSEM",
+      "pool": "FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC",
+      "dex": "pumpswap",
+      "pair": "ANSEM / SOL",
+      "verified_price_usd": 0.0179429012,
+      "verified_liquidity_usd": 596887.13
+    },
+    {
+      "mint": "Bn9oW3GVKQdgNJG5w5P53dbuZfUtAehwFAniZYry68T8",
+      "symbol": "QTC",
+      "pool": "EQp1nZgMJPkbvoYeCkrFpAUdhfzM65TvxtXdBc2BjGN5",
+      "dex": "raydium-clmm",
+      "pair": "QTC / USDC",
+      "verified_price_usd": 40.8943684998,
+      "verified_liquidity_usd": 1043260.65
+    }
+  ]
+}

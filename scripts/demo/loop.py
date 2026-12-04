@@ -60,6 +60,9 @@ PAPER_QUOTE_AMOUNT = 0.01
 DEFAULT_MEMECOIN_MINT = "BB843oCDKgqZyQXiGfF5RAHF1ZYsEBQx8oxGq5dPZqHq"
 DEFAULT_MEMECOIN_SYMBOL = "BB84"
 MEMECOIN_MINT_ENV = "PRIOR_DEMO_MINT"
+MEMECOIN_SYMBOL_ENV = "PRIOR_DEMO_SYMBOL"
+COHORT_ENV = "PRIOR_DEMO_COHORT"
+COHORT_PER_TICK = 4
 DB_ENV = "PRIOR_DEMO_DB"
 DEFAULT_DB = Path.home() / ".capy/work/demo-loop/prior.db"
 AGENT_FOR = {"prediction": PREDICTION_AGENT, "spot": MEMECOIN_AGENT}
@@ -78,7 +81,7 @@ class TickResult:
     markets_selected: tuple[str, ...]
     recorded: tuple[str, ...]
     already_recorded: tuple[str, ...]
-    spot_subject: str
+    spot_subjects: tuple[str, ...]
     spot_status: str
     spot_cases: tuple[str, ...]
     run: RunResult
@@ -98,7 +101,7 @@ class TickResult:
             "markets_selected": list(self.markets_selected),
             "recorded": list(self.recorded),
             "already_recorded": list(self.already_recorded),
-            "spot_subject": self.spot_subject,
+            "spot_subjects": list(self.spot_subjects),
             "spot_status": self.spot_status,
             "spot_cases": list(self.spot_cases),
             "ran": self.run.ran,
@@ -122,6 +125,7 @@ class TickResult:
             "markets_selected",
             "recorded",
             "already_recorded",
+            "spot_subjects",
             "spot_status",
             "spot_cases",
             "ran",
@@ -187,8 +191,8 @@ class PriorArm(Protocol):
 
     def traces(self) -> tuple[str, ...]: ...
 
-    def held(self, kind: str, instrument: Instrument, as_of: datetime) -> tuple[str, ...]:
-        """The cases this arm already holds for the instrument, before anything is written."""
+    def held(self, kind: str, instrument: Instrument, *, at: datetime) -> tuple[str, ...]:
+        """The cases this arm already holds for the instrument decided at `at`, before anything is written."""
         ...
 
 
@@ -212,7 +216,7 @@ class LocalPrior:
     def traces(self) -> tuple[str, ...]:
         return ()
 
-    def held(self, kind: str, instrument: Instrument, as_of: datetime) -> tuple[str, ...]:
+    def held(self, kind: str, instrument: Instrument, *, at: datetime) -> tuple[str, ...]:
         """The store this arm reads is the store the tick checks, so it answers nothing extra."""
 
         return ()
@@ -261,12 +265,25 @@ class HostedPrior:
     def traces(self) -> tuple[str, ...]:
         return tuple(self._traces)
 
-    def held(self, kind: str, instrument: Instrument, as_of: datetime) -> tuple[str, ...]:
+    def held(self, kind: str, instrument: Instrument, *, at: datetime) -> tuple[str, ...]:
+        """The cases the endpoint holds for this instrument whose own decision is this one.
+
+        The window is pinned to `at` on both ends, so a later tick over the same mint
+        is a new decision rather than a repeat of this one.
+        """
+
         agent_id = AGENT_FOR[kind]
         payload, _ = self._call(
             agent_id,
             "prior_list_cases",
-            {"as_of": _stamp(as_of), "kind": kind, "mint": instrument.mint, "limit": 1},
+            {
+                "as_of": _stamp(at),
+                "kind": kind,
+                "mint": instrument.mint,
+                "from_time": _stamp(at),
+                "to_time": _stamp(at),
+                "limit": 1,
+            },
         )
         items = payload.get("items")
         if not isinstance(items, list):
@@ -331,10 +348,11 @@ def open_hosted_prior(url: str | None = None) -> HostedPrior:
     return HostedPrior(target, keys)
 
 
-def case_id(arm: str, subject: str) -> str:
+def case_id(arm: str, subject: str, *, stamp: datetime | None = None) -> str:
     if arm not in ARM_PREFIX:
         raise PriorError("invalid_request", f"unknown arm {arm!r}; the demo has {tuple(ARM_PREFIX)}", field="arm")
-    digest = hashlib.sha256(f"{arm}:{subject}".encode()).hexdigest()[:12]
+    key = f"{arm}:{subject}" if stamp is None else f"{arm}:{subject}:{_stamp(stamp)}"
+    digest = hashlib.sha256(key.encode()).hexdigest()[:12]
     return f"{ARM_PREFIX[arm]}_{digest}"
 
 
@@ -346,13 +364,74 @@ def open_memecoin_source() -> CoinGeckoOnchainPrice | None:
     return CoinGeckoOnchainPrice(api_key, tier=tier)
 
 
+@dataclass(frozen=True)
+class CohortToken:
+    mint: str
+    symbol: str
+
+
+def read_cohort(path: Path) -> tuple[CohortToken, ...]:
+    """The mints a cohort file lists, in file order, one entry per distinct mint."""
+
+    try:
+        payload = json.loads(path.read_text())
+    except OSError as exc:
+        raise PriorError("invalid_request", f"cohort {path}: {exc.strerror or exc}", field="cohort") from exc
+    except json.JSONDecodeError as exc:
+        raise PriorError("invalid_request", f"cohort {path}: not JSON: {exc.msg}", field="cohort") from exc
+    tokens = payload.get("tokens") if isinstance(payload, dict) else None
+    if not isinstance(tokens, list) or not tokens:
+        raise PriorError("invalid_request", f"cohort {path}: needs a non-empty tokens list", field="tokens")
+    found: list[CohortToken] = []
+    seen: set[str] = set()
+    for index, token in enumerate(tokens):
+        mint = token.get("mint") if isinstance(token, dict) else None
+        symbol = token.get("symbol") if isinstance(token, dict) else None
+        if not isinstance(mint, str) or not mint.strip():
+            raise PriorError("invalid_request", f"cohort {path}: tokens[{index}].mint must be a mint", field="mint")
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise PriorError("invalid_request", f"cohort {path}: tokens[{index}].symbol must be a symbol", field="symbol")
+        if mint.strip() in seen:
+            continue
+        seen.add(mint.strip())
+        found.append(CohortToken(mint=mint.strip(), symbol=symbol.strip()))
+    return tuple(found)
+
+
+def spot_cohort(path: Path | None = None) -> tuple[SpotMemecoin, ...] | None:
+    """The memecoins this tick quotes: a cohort file, one env mint, or the default mint.
+
+    A cohort file wins over `PRIOR_DEMO_MINT`, which wins over the built-in default,
+    so a tick with nothing configured quotes exactly the one mint it always did.
+    """
+
+    source = open_memecoin_source()
+    if source is None:
+        return None
+    configured = path if path is not None else os.environ.get(COHORT_ENV, "").strip()
+    if configured:
+        tokens = read_cohort(Path(configured))
+    elif os.environ.get(MEMECOIN_MINT_ENV, "").strip():
+        symbol = os.environ.get(MEMECOIN_SYMBOL_ENV, "").strip()
+        if not symbol:
+            raise PriorError(
+                "invalid_request",
+                f"{MEMECOIN_MINT_ENV} needs {MEMECOIN_SYMBOL_ENV} beside it; no symbol is invented",
+                field="symbol",
+            )
+        tokens = (CohortToken(mint=os.environ[MEMECOIN_MINT_ENV].strip(), symbol=symbol),)
+    else:
+        tokens = (CohortToken(mint=DEFAULT_MEMECOIN_MINT, symbol=DEFAULT_MEMECOIN_SYMBOL),)
+    return tuple(SpotMemecoin(source, chain="solana", mint=token.mint, symbol=token.symbol) for token in tokens)
+
+
 def tick(
     store: Store,
     jupiter: JupiterClient,
     *,
     now: datetime,
     sol: CoinGeckoSpot | None = None,
-    spot: SpotMemecoin | None = None,
+    spot: SpotMemecoin | Sequence[SpotMemecoin] | None = None,
     prior: PriorArm,
 ) -> TickResult:
     started = as_utc(now)
@@ -407,22 +486,31 @@ def tick(
         already.extend(existed)
         if failure is not None:
             errors.append(failure)
+    subjects = _spot_window(_as_subjects(spot), store, now=started, before=decided_at)
     spot_ids: list[str] = []
-    spot_status = "no_price_source" if spot is None else "no_price"
-    if spot is not None:
-        spot_status, spot_ids, spot_errors = _record_spot(
+    spot_subjects: list[str] = []
+    spot_statuses: list[str] = []
+    for subject in subjects:
+        status, written_ids, spot_errors = _record_spot(
             prior,
             store,
-            spot,
+            subject,
             seen_at=seen_at,
             decided_at=decided_at,
             sol_price=sol_price,
         )
+        spot_statuses.append(status)
+        spot_ids.extend(written_ids)
         errors.extend(spot_errors)
+        if written_ids:
+            spot_subjects.append(subject.mint)
+        elif len(subjects) > 1 and status != "already_recorded":
+            errors.append(f"spot {subject.mint}: {status}")
+    spot_status = _spot_status(spot is None, spot_statuses)
     run = run_due(
         store,
         now=started,
-        spot=spot.source if spot is not None else None,
+        spot=subjects[0].source if subjects else None,
         resolution=JupiterResolution(jupiter),
         clock=lambda: started,
     )
@@ -435,7 +523,7 @@ def tick(
         markets_selected=tuple(market.market_id for market in selected),
         recorded=tuple(recorded),
         already_recorded=tuple(already),
-        spot_subject=spot.mint if spot is not None else DEFAULT_MEMECOIN_MINT,
+        spot_subjects=tuple(spot_subjects),
         spot_status=spot_status,
         spot_cases=tuple(spot_ids),
         run=run,
@@ -498,7 +586,7 @@ def _hint(
 ) -> tuple[RecallResult | None, tuple[str, ...]]:
     """The arm's recall for this instrument, or the cases it already holds instead of one."""
 
-    held = prior.held(kind, instrument, decided_at)
+    held = prior.held(kind, instrument, at=decided_at)
     if held:
         return None, held
     snapshot = Snapshot(seen_at=seen_at, facts=facts)
@@ -574,7 +662,10 @@ def _record_spot(
     decided_at: datetime,
     sol_price: float | None,
 ) -> tuple[str, list[str], list[str]]:
-    ids = (case_id(PRIOR_ARM, spot.mint), case_id(BASELINE_ARM, spot.mint))
+    ids = (
+        case_id(PRIOR_ARM, spot.mint, stamp=decided_at),
+        case_id(BASELINE_ARM, spot.mint, stamp=decided_at),
+    )
     existing = tuple(item for item in ids if _has_case(store, item))
     if existing:
         return "already_recorded", [], []
@@ -629,6 +720,49 @@ def _record_spot(
     if failure is not None:
         return "prior_refused", written, [failure]
     return "recorded", written, []
+
+
+def _as_subjects(spot: SpotMemecoin | Sequence[SpotMemecoin] | None) -> tuple[SpotMemecoin, ...]:
+    if spot is None:
+        return ()
+    if isinstance(spot, SpotMemecoin):
+        return (spot,)
+    return tuple(spot)
+
+
+def _spot_window(
+    subjects: tuple[SpotMemecoin, ...],
+    store: Store,
+    *,
+    now: datetime,
+    before: datetime,
+) -> tuple[SpotMemecoin, ...]:
+    """The cohort slice this tick decides: one window per spot decision round.
+
+    Only rounds decided strictly before this tick's own stamp count, so two ticks
+    at the same instant quote the same window and the second writes nothing, while
+    a cohort larger than `COHORT_PER_TICK` is still covered over several ticks
+    instead of starving the tail.
+    """
+
+    size = min(len(subjects), COHORT_PER_TICK)
+    if len(subjects) <= size:
+        return subjects
+    rounds = {
+        case.decided_at
+        for case in store.cases(now)
+        if case.agent_id == MEMECOIN_AGENT and case.arm == BASELINE_ARM and case.decided_at < before
+    }
+    offset = (len(rounds) * size) % len(subjects)
+    return tuple(subjects[(offset + step) % len(subjects)] for step in range(size))
+
+
+def _spot_status(no_source: bool, statuses: Sequence[str]) -> str:
+    if "recorded" in statuses:
+        return "recorded"
+    if statuses:
+        return statuses[0]
+    return "no_price_source" if no_source else "no_price"
 
 
 def _spot_facts(quote: Any, sol_price: float | None) -> dict[str, Any]:
@@ -716,7 +850,13 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def run_tick(db_path: Path | None = None, *, transport: str = "in-process", mcp_url: str | None = None) -> TickResult:
+def run_tick(
+    db_path: Path | None = None,
+    *,
+    transport: str = "in-process",
+    mcp_url: str | None = None,
+    cohort: Path | None = None,
+) -> TickResult:
     if transport not in TRANSPORTS:
         raise PriorError("invalid_request", f"unknown transport {transport!r}; the demo has {TRANSPORTS}", field="transport")
     path = db_path or Path(os.environ.get(DB_ENV) or DEFAULT_DB)
@@ -726,12 +866,7 @@ def run_tick(db_path: Path | None = None, *, transport: str = "in-process", mcp_
     hosted = open_hosted_prior(mcp_url) if transport == "mcp" else None
     try:
         jupiter = JupiterClient(UrlTransport(), clock)
-        spot_source = open_memecoin_source()
-        spot = (
-            SpotMemecoin(spot_source, chain="solana", mint=DEFAULT_MEMECOIN_MINT, symbol=DEFAULT_MEMECOIN_SYMBOL)
-            if spot_source is not None
-            else None
-        )
+        spot = spot_cohort(cohort)
         return tick(
             store,
             jupiter,
@@ -749,7 +884,7 @@ def run_tick(db_path: Path | None = None, *, transport: str = "in-process", mcp_
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        result = run_tick(args.db, transport=args.transport, mcp_url=args.mcp_url)
+        result = run_tick(args.db, transport=args.transport, mcp_url=args.mcp_url, cohort=args.cohort)
     except PriorError as exc:
         print(f"error {exc.type}: {exc}", file=sys.stderr)
         return 2
@@ -777,6 +912,12 @@ def _parser() -> argparse.ArgumentParser:
         "--mcp-url",
         default=None,
         help=f"the hosted endpoint's /mcp URL (default: {MCP_URL_ENV}); needs {MCP_KEY_ENV_PREFIX}<AGENT_ID>",
+    )
+    parser.add_argument(
+        "--cohort",
+        type=Path,
+        default=None,
+        help=f"JSON cohort of mints to quote, {COHORT_PER_TICK} per tick (default: {COHORT_ENV}, else one mint)",
     )
     parser.add_argument("--json", action="store_true", help="print the tick as JSON")
     return parser

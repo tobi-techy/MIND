@@ -132,6 +132,36 @@ needs `COINGECKO_API_KEY`, and a **Pro** key needs `COINGECKO_TIER=pro`:
 
 Every Spot output carries "Data by Coingecko API".
 
+### The cohort
+
+One pinned mint records one pair, once, for as long as the store lives, which is
+not enough settled spot cases for a promotion to ever see. A cohort file quotes
+several:
+
+```bash
+COINGECKO_TIER=pro PRIOR_DEMO_DB=~/.capy/work/demo-run/live.db \
+  python -m scripts.demo.loop --cohort scripts/demo/cohort.json
+```
+
+`scripts/demo/cohort.json` is the checked-in cohort: twelve Solana mints, each
+with the pool, pair and price CoinGecko onchain answered for it when the file was
+authored. The loop never reads `verified_price_usd` or `verified_liquidity_usd`;
+they are the record that a live pool existed, not a price source, and the tick
+quotes the live price it fetches. `PRIOR_DEMO_COHORT` names the same file, and
+`--cohort` wins over it.
+
+A tick quotes `COHORT_PER_TICK` (4) of the file's mints and rotates one window per
+recorded spot round, so a twelve-mint cohort is covered in three ticks and the tail
+of the file is never starved. With nothing configured the tick quotes the single
+default mint, exactly as it always did; `PRIOR_DEMO_MINT` with `PRIOR_DEMO_SYMBOL`
+quotes one mint of your own.
+
+A spot case id carries the stamp of the decision it records, so a later tick over
+the same mint is a new decision and a new pair. `already_recorded` means *this
+decision is already in the store*, never *this mint has been seen*; a re-run of the
+same tick writes nothing. `spot_subjects` names the mints this tick decided and
+`spot_cases` the ids it wrote.
+
 ## Check-backs
 
 A Check-back is created the moment a Case is recorded, skips included. The

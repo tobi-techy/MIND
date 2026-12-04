@@ -15,6 +15,14 @@ split that is always the newest quarter cannot both hold without a boundary the
 store keeps, and MIM-113 asked for the stable one: the same settled cases give
 the same `train` and `holdout` on every tick.
 
+A discovery candidate proposes a skip, so the number that justifies it is the
+one a skip would have written down, not the one the entry wrote: `skipped_excess`
+scores each fired case as holding nothing against the benchmark, which is the
+convention `benchmark.attribute` already uses for a real skip. Screening the
+entries' own excess cannot justify a skip at all when the policy bets the side
+the benchmark holds, because that excess is zero by construction, win or lose.
+Both statistics are kept on the screen, so a report can say which one rejected.
+
 Every rejection is recorded with the reason it happened, so a run that proposes
 nothing says which gate held it back.
 """
@@ -42,6 +50,9 @@ FDR_Q = 0.1
 RESAMPLES = 1000
 CONFIDENCE = 0.95
 LUCK_WEIGHT = 0.5
+REALIZED = "realized"
+SKIPPED = "skipped"
+STATISTICS = (REALIZED, SKIPPED)
 LUCKY = ("good_decision_bad_outcome", "bad_decision_good_outcome")
 
 
@@ -49,11 +60,12 @@ LUCKY = ("good_decision_bad_outcome", "bad_decision_good_outcome")
 class Stats:
     """What a set of fired cases says, weighted by cluster and by luck.
 
-    `n` counts the fired cases that carry an excess return; `n_effective` is
-    their weight at situation size, so cases that repeat one situation are one
-    sample and a lucky outcome is half of one. `mean_edge` and the interval are
-    in percent, and `crosses_zero` is the gate: an edge whose interval includes
-    zero is not an edge.
+    `n` counts the fired cases that carry a score; `n_effective` is their
+    weight at situation size, so cases that repeat one situation are one sample
+    and a lucky outcome is half of one. `mean_edge` and the interval are in
+    percent, signed the way the candidate claims: a realized edge is support at
+    or below zero, a skipped edge at or above it. `crosses_zero` is the gate: an
+    edge whose interval includes zero is not an edge.
     """
 
     n: int
@@ -86,6 +98,9 @@ class Screen:
     p_value: float | None
     q_value: float | None
     rejected: tuple[str, ...]
+    statistic: str = REALIZED
+    realized: Stats | None = None
+    counterfactual: Stats | None = None
 
     @property
     def accepted(self) -> bool:
@@ -101,6 +116,7 @@ class Candidate:
     fired: tuple[Case, ...]
     undoings: int
     family: bool
+    statistic: str = REALIZED
 
 
 def cluster_key(case: Case) -> tuple[Any, ...]:
@@ -166,14 +182,57 @@ def split(
     return train, holdout
 
 
-def stats(fired: Iterable[Case], *, seed: int = 0, resamples: int = RESAMPLES, confidence: float = CONFIDENCE) -> Stats:
+def skipped_excess(case: Case) -> float | None:
+    """What a skip in this case's place would have written down as excess.
+
+    `benchmark.attribute` scores a skip as holding nothing (`held = 0.0`), so its
+    excess is the negative of the benchmark's own return. Scored on a fired
+    entry, that is the number a skip rule is judged by: what the substitution
+    earns against the benchmark. The entry's own excess is zero whenever the
+    decision took the side the benchmark held, so a demo whose policy bets the
+    favourite leaves every skip candidate at a mean of exactly zero.
+    """
+
+    attribution = getattr(case.outcome, "attribution", None)
+    if attribution is None:
+        return None
+    benchmark = attribution.benchmark_return_pct
+    if benchmark is None:
+        return None
+    return -float(benchmark)
+
+
+def _edge(case: Case, statistic: str) -> float | None:
+    if statistic == SKIPPED:
+        return skipped_excess(case)
+    return _excess(case)
+
+
+def claims_edge(value: float | None, statistic: str) -> bool:
+    """True when the value points the way this candidate claims an edge does."""
+
+    if value is None:
+        return False
+    return value > 0 if statistic == SKIPPED else value < 0
+
+
+def stats(
+    fired: Iterable[Case],
+    *,
+    statistic: str = REALIZED,
+    seed: int = 0,
+    resamples: int = RESAMPLES,
+    confidence: float = CONFIDENCE,
+) -> Stats:
     """Weight the fired cases by cluster and by luck, then interval the edge."""
 
+    if statistic not in STATISTICS:
+        raise ValueError(f"unknown statistic: {statistic}")
     cases = tuple(fired)
-    scored = tuple(case for case in cases if _excess(case) is not None)
+    scored = tuple(case for case in cases if _edge(case, statistic) is not None)
     weighted = weights(scored)
     total = sum(weighted)
-    edges = tuple(float(_excess(case)) for case in scored)
+    edges = tuple(float(_edge(case, statistic)) for case in scored)
     mean_edge = ci_low = ci_high = None
     if total > 0:
         mean_edge = sum(edge * weight for edge, weight in zip(edges, weighted)) / total
@@ -302,6 +361,7 @@ class Gate:
         fired: Iterable[Case] | None = None,
         undoings: int | None = None,
         family: bool = True,
+        statistic: str = REALIZED,
     ) -> None:
         """Record a candidate. Its validation waits for `screened()`.
 
@@ -318,10 +378,17 @@ class Gate:
         the record that made it too cautious; that path stays outside the
         interval gate and out of the family, so its screen carries the rule's
         skip statistics rather than observations of it.
+
+        `statistic` names what the fired cases are scored on. A discovery
+        candidate proposes a skip, so it is scored on `skipped` and an undoing
+        is a case where holding nothing beat the benchmark; the default,
+        `realized`, scores the excess the entry itself recorded.
         """
 
         if self._screens is not None:
             raise RuntimeError("consider() after screened(): a run's candidates are fixed before the correction")
+        if statistic not in STATISTICS:
+            raise ValueError(f"unknown statistic: {statistic}")
         cases = (
             tuple(fired)
             if fired is not None
@@ -329,12 +396,12 @@ class Gate:
                 case
                 for case in self._cases
                 if case.action != "skip"
-                and _excess(case) is not None
+                and _edge(case, statistic) is not None
                 and matches(condition, case.snapshot.facts, case.decided_at)
             )
         )
         if undoings is None:
-            undoings = sum(1 for case in cases if _excess(case) is not None and _excess(case) < 0)
+            undoings = sum(1 for case in cases if claims_edge(_edge(case, statistic), statistic))
         self._candidates.append(
             Candidate(
                 handle=handle,
@@ -344,6 +411,7 @@ class Gate:
                 fired=cases,
                 undoings=undoings,
                 family=family,
+                statistic=statistic,
             )
         )
 
@@ -376,11 +444,16 @@ class Gate:
 
     def _validate(self, candidate: Candidate) -> Screen:
         fired = candidate.fired
-        found = stats(fired, seed=self.seed, resamples=self.resamples)
+        statistic = candidate.statistic
+        found = stats(fired, statistic=statistic, seed=self.seed, resamples=self.resamples)
+        realized = found if statistic == REALIZED else stats(fired, statistic=REALIZED, seed=self.seed, resamples=self.resamples)
+        counterfactual = (
+            found if statistic == SKIPPED else stats(fired, statistic=SKIPPED, seed=self.seed, resamples=self.resamples)
+        )
         in_holdout = None
         if self.holdout:
             held = tuple(case for case in fired if case.id in self._holdout_ids)
-            in_holdout = stats(held, seed=self.seed, resamples=self.resamples)
+            in_holdout = stats(held, statistic=statistic, seed=self.seed, resamples=self.resamples)
         rejected: list[str] = []
         if text_contradicts(candidate.text, candidate.condition):
             rejected.append("text")
@@ -390,7 +463,7 @@ class Gate:
         if candidate.family:
             if not self.holdout:
                 rejected.append("no_holdout")
-            if found.mean_edge is None or found.mean_edge >= 0 or found.crosses_zero:
+            if not claims_edge(found.mean_edge, statistic) or found.crosses_zero:
                 rejected.append("interval")
             if self.holdout and found.n_effective < self.min_effective:
                 rejected.append("n_effective")
@@ -400,7 +473,7 @@ class Gate:
                 in_holdout is not None
                 and in_holdout.mean_edge is not None
                 and found.mean_edge is not None
-                and (in_holdout.mean_edge < 0) != (found.mean_edge < 0)
+                and claims_edge(in_holdout.mean_edge, statistic) != claims_edge(found.mean_edge, statistic)
             ):
                 rejected.append("holdout_sign")
         return Screen(
@@ -413,6 +486,9 @@ class Gate:
             p_value=p_value,
             q_value=None,
             rejected=tuple(rejected),
+            statistic=statistic,
+            realized=realized,
+            counterfactual=counterfactual,
         )
 
 

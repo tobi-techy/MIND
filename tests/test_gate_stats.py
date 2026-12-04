@@ -16,12 +16,14 @@ from prior.core.models import (
     RuleEffect,
     RuleVersion,
 )
-from prior.services.consolidate import consolidate
+from prior.services.consolidate import MIN_EVIDENCE, consolidate
 from prior.services.gate_stats import (
     FDR_Q,
     HOLDOUT_FRACTION,
     HOLDOUT_MIN_EFFECTIVE,
     MIN_EFFECTIVE,
+    REALIZED,
+    SKIPPED,
     Gate,
     benjamini_hochberg_q,
     split,
@@ -309,6 +311,67 @@ class GateTest(unittest.TestCase):
         screen = gate.screened()[0]
         self.assertIn("text", screen.rejected)
         self.assertEqual(gate.accepted(), ())
+
+
+class SkipStatisticTest(unittest.TestCase):
+    """A skip candidate is judged on what a skip in place of its fired cases earns."""
+
+    def _favourite(self, index: int) -> Case:
+        """A favourite bet that lost: the decision took the benchmark's side."""
+
+        item = case(
+            f"case_favourite_{index}",
+            WHEN,
+            facts={"top10_holders_pct": 70, "liquidity_usd": _slot(index), "price_usd": 1},
+        )
+        return item.model_copy(
+            update={
+                "outcome": Outcome(
+                    case_id=item.id,
+                    version=1,
+                    settled_at=WHEN + timedelta(days=index, hours=2),
+                    settled_by="manual",
+                    label="resolved_no",
+                    known_at=WHEN + timedelta(days=index, hours=2),
+                    attribution=Attribution(
+                        benchmark="implied_probability",
+                        benchmark_return_pct=-100.0,
+                        excess_return_pct=0.0,
+                        decision_return_pct=-100.0,
+                        decision_quality=0.0,
+                    ),
+                    synthetic=True,
+                    inputs=(item.id,),
+                    status="settled",
+                )
+            }
+        )
+
+    def _screen(self, cases: list[Case], statistic: str):
+        gate = Gate(cases, now=WHEN)
+        gate.consider(CONDITION, text=TEXT, evidence=tuple(cases), handle="R-mirror", fired=cases, statistic=statistic)
+        return gate.screened()[0]
+
+    def test_a_mirrored_book_is_refused_on_its_excess_and_screened_on_its_skip(self) -> None:
+        cases = [self._favourite(index) for index in range(30)]
+        realized, skipped = self._screen(cases, REALIZED), self._screen(cases, SKIPPED)
+        self.assertEqual(realized.stats.mean_edge, 0.0)
+        self.assertIn("interval", realized.rejected)
+        self.assertEqual(skipped.statistic, SKIPPED)
+        self.assertEqual(skipped.realized.mean_edge, 0.0)
+        self.assertAlmostEqual(skipped.counterfactual.mean_edge, 100.0)
+        self.assertNotIn("interval", skipped.rejected)
+
+
+class FloorTest(unittest.TestCase):
+    """The floors spec 5.2 names, pinned by value so none is lowered quietly."""
+
+    def test_the_floors_are_the_ones_the_spec_names(self) -> None:
+        self.assertEqual(MIN_EVIDENCE, 8)
+        self.assertEqual(MIN_EFFECTIVE, 15)
+        self.assertEqual(HOLDOUT_FRACTION, 0.25)
+        self.assertEqual(HOLDOUT_MIN_EFFECTIVE, 10)
+        self.assertEqual(FDR_Q, 0.1)
 
 
 class CorrectionTest(unittest.TestCase):

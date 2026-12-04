@@ -119,7 +119,7 @@ class InductionTests(unittest.TestCase):
         label: str,
         pnl_usd: float,
         excess: float,
-        benchmark: float = 1.0,
+        benchmark: float | None = None,
         decision_return_pct: float | None = None,
         facts=None,
     ):
@@ -134,7 +134,7 @@ class InductionTests(unittest.TestCase):
                 "pnl_usd": pnl_usd,
                 "attribution": Attribution(
                     benchmark="SOL",
-                    benchmark_return_pct=benchmark,
+                    benchmark_return_pct=pnl_usd - excess if benchmark is None else benchmark,
                     excess_return_pct=excess,
                     decision_return_pct=decision_return_pct if decision_return_pct is not None else pnl_usd,
                 ),
@@ -218,6 +218,43 @@ class InductionTests(unittest.TestCase):
             {item.id for item in train if item.outcome.attribution.decision_return_pct < 0},
         )
         self.assertEqual([item.status for item in store.rule_versions(LATER)], ["proposed"])
+
+    def test_a_condition_that_selects_losing_favourites_proposes_its_skip(self) -> None:
+        """A favourite bet's own excess is zero by construction; its skip's is not.
+
+        Each entry took the side the benchmark held and lost it, so every
+        recorded excess is exactly zero and no condition on this book can claim
+        an edge from the excess the entries wrote down. Scored as the skip it
+        proposes, the same entries would have held nothing against a benchmark
+        that fell a hundred points, and the run proposes.
+        """
+
+        pairs = [
+            self._pair(
+                f"favourite_{index}",
+                index,
+                action="buy",
+                label="resolved_no",
+                pnl_usd=-100.0,
+                excess=0.0,
+                benchmark=-100.0,
+                decision_return_pct=-100.0,
+                facts=self._spread(index),
+            )
+            for index in range(40)
+        ]
+        pairs += [self._win(f"win_{index}", 40 + index, facts=self._below(index)) for index in range(8)]
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, pairs)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(len(result.proposed), 1)
+        screen = result.screened[0]
+        self.assertEqual(screen.rejected, ())
+        self.assertEqual(screen.statistic, "skipped")
+        self.assertEqual(screen.realized.mean_edge, 0.0)
+        self.assertAlmostEqual(screen.counterfactual.mean_edge, 100.0)
+        self.assertEqual(result.proposed[0].effect.type, "skip")
 
     def test_a_skip_case_never_counts_as_r_evidence(self) -> None:
         skipped = [self._loss(f"skip_{index}", index, action="skip") for index in range(MIN_EVIDENCE - 1)]

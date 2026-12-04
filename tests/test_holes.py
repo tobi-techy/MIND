@@ -66,9 +66,15 @@ class HoleTests(unittest.TestCase):
         self.assertEqual(result.candidates_tried, 1)
         self.assertEqual(result.proposed, ())
         self.assertEqual(len(result.screened), 1)
-        self.assertIn("interval", result.screened[0].rejected)
+        screen = result.screened[0]
+        self.assertEqual(screen.statistic, "skipped")
+        self.assertEqual(screen.realized.mean_edge, 0.0)
+        self.assertTrue(screen.realized.crosses_zero)
+        self.assertAlmostEqual(screen.counterfactual.mean_edge, 100.0)
+        self.assertNotIn("interval", screen.rejected)
+        self.assertEqual(screen.rejected, ("no_holdout",))
         self.assertEqual(
-            sorted(evidence.id for evidence in result.screened[0].evidence),
+            sorted(evidence.id for evidence in screen.evidence),
             sorted(item.id for item in losses),
         )
         self.assertEqual(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
 from pydantic.functional_validators import BeforeValidator
@@ -75,6 +75,24 @@ class OutcomePending(PriorModel):
     status: Literal["pending"] = "pending"
 
 
+class Attribution(PriorModel):
+    """Computed by the check-back runner. Callers do not supply the benchmark return."""
+
+    benchmark: str | None = None
+    benchmark_return_pct: float | None = None
+    excess_return_pct: float | None = None
+    execution_cost_pct: float | None = None
+    decision_return_pct: float | None = None
+    intent_met: bool | None = None
+    luck_flag: Literal[
+        "good_decision_bad_outcome",
+        "bad_decision_good_outcome",
+        "consistent",
+        "unclear",
+    ] = "unclear"
+    decision_quality: float | None = None
+
+
 class Outcome(PriorModel):
     case_id: str = Field(min_length=1)
     version: int = Field(ge=1)
@@ -83,10 +101,19 @@ class Outcome(PriorModel):
     label: OutcomeLabel
     pnl_usd: float | None = None
     pnl_pct: float | None = None
+    price_path: dict[str, float] = Field(default_factory=dict)
+    brier: float | None = None
+    funding_paid_usd: float | None = None
+    counterfactual_pnl_usd: float | None = None
     known_at: UtcDateTime
     status: Literal["open", "partially_settled", "settled", "superseded"] = "settled"
+    attribution: Attribution | None = None
+    disputed: bool = False
     inputs: tuple[str, ...] = ()
     synthetic: bool
+
+
+CaseOutcome = Annotated[Outcome | OutcomePending, Field(discriminator="status")]
 
 
 class RuleEffect(PriorModel):
@@ -111,6 +138,132 @@ class RuleVersion(PriorModel):
     known_at: UtcDateTime
     inputs: tuple[str, ...] = ()
     status: Literal["proposed", "current", "replaced", "revoked", "paused"] = "current"
+    synthetic: bool
+
+
+class Size(PriorModel):
+    quote_ccy: str = "USDC"
+    quote_amount: float
+    leverage: float | None = None
+    probability: float | None = None
+
+
+class Fill(PriorModel):
+    qty: float
+    price: float
+    at: UtcDateTime
+
+
+class Execution(PriorModel):
+    case_id: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    status: Literal["filled", "failed", "partial", "not_sent"]
+    fills: tuple[Fill, ...] = ()
+    filled_pct: float | None = None
+    quote_price: float | None = None
+    fill_price: float | None = None
+    slippage_pct: float | None = None
+    fees_usd: float | None = None
+    tx_sig: str | None = None
+    recorded_by: str | None = None
+    known_at: UtcDateTime
+    synthetic: bool
+
+
+class CheckBack(PriorModel):
+    """A scheduled read. `known_at` on a settled row is the read time, never `due_at`."""
+
+    id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    horizon: str = Field(min_length=1)
+    due_at: UtcDateTime
+    status: Literal["pending", "settled", "failed"] = "pending"
+    known_at: UtcDateTime
+    price_usd: float | None = None
+    liquidity_usd: float | None = None
+    sol_price_usd: float | None = None
+    resolution: Literal["yes", "no"] | None = None
+    implied_probability: float | None = None
+    source: str | None = None
+    attempts: int = 0
+    error: str | None = None
+    event_at: UtcDateTime | None = None
+    synthetic: bool = False
+
+
+class CheckBackReading(PriorModel):
+    id: str = Field(min_length=1)
+    checkback_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    horizon: str
+    due_at: UtcDateTime
+    status: Literal["settled", "failed"]
+    known_at: UtcDateTime
+    attempts: int = Field(ge=1)
+    price_usd: float | None = None
+    liquidity_usd: float | None = None
+    sol_price_usd: float | None = None
+    resolution: Literal["yes", "no"] | None = None
+    source: str | None = None
+    error: str | None = None
+    next_retry_at: UtcDateTime | None = None
+    late: bool = False
+    synthetic: bool = False
+
+
+class RuleChange(PriorModel):
+    id: str = Field(min_length=1)
+    rule_version_id: str = Field(min_length=1)
+    change: Literal["replaced", "revoked"]
+    at: UtcDateTime
+    known_at: UtcDateTime
+    synthetic: bool
+
+
+class ApiKey(PriorModel):
+    """Public key row. The secret and its hash are not fields."""
+
+    id: str = Field(min_length=1)
+    name: str
+    prefix: str = Field(min_length=1)
+    env: Literal["test", "live"]
+    scopes: tuple[Literal["record", "recall", "read", "admin"], ...]
+    agent_id: str = Field(min_length=1)
+    created_at: UtcDateTime
+    known_at: UtcDateTime
+    revoked_at: UtcDateTime | None = None
+    synthetic: bool
+
+
+class ArmSummary(PriorModel):
+    name: str = Field(min_length=1)
+    metrics: dict[str, float | int | None] = Field(default_factory=dict)
+
+
+class EvalSummary(PriorModel):
+    id: str = Field(min_length=1)
+    dataset: str | None = None
+    mode: str | None = None
+    arms: tuple[ArmSummary, ...] = ()
+    disagreements: tuple[str, ...] = ()
+    known_at: UtcDateTime
+    trace_id: str | None = None
+    synthetic: bool
+
+
+class MemoryItem(PriorModel):
+    id: str = Field(min_length=1)
+    handle: str = Field(min_length=1)
+    agent_id: str = Field(min_length=1)
+    kind: Literal["rule", "playbook"] = "rule"
+    version: int = Field(ge=1)
+    status: Literal["proposed", "current", "replaced", "revoked", "paused"]
+    text: str
+    known_at: UtcDateTime
+    valid_from: UtcDateTime
+    valid_to: UtcDateTime | None = None
+    subject_id: str | None = None
+    evidence: tuple[str, ...] = ()
     synthetic: bool
 
 
@@ -139,7 +292,20 @@ class Case(PriorModel):
     known_at: UtcDateTime
     inputs: tuple[str, ...] = ()
     synthetic: bool
-    outcome: Outcome | OutcomePending | None = None
+    size: Size | None = None
+    execution: Execution | None = None
+    check_backs: tuple[CheckBack, ...] = ()
+    trace_id: str | None = None
+    outcome: CaseOutcome | None = None
+
+
+T = TypeVar("T")
+
+
+class Page(PriorModel, Generic[T]):
+    items: list[T]
+    next_cursor: str | None = None
+    trace_id: str | None = None
 
 
 class RecallResult(PriorModel):
@@ -151,6 +317,7 @@ class RecallResult(PriorModel):
     similar_cases: tuple[dict[str, Any], ...] = ()
     retrieved: tuple[RetrievedItem, ...] = ()
     max_known_at: UtcDateTime | None = None
+    degraded: bool = False
 
 
 class TouchedObject(PriorModel):

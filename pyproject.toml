@@ -3,16 +3,20 @@ requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tracemind"
+name = "prior"
 version = "0.1.0"
-description = "Point-in-time episode traces and a deterministic checklist for trading agents."
+description = "Time-honest memory for trading agents. The frozen tracemind checklist still ships in this distribution."
 requires-python = ">=3.11"
-dependencies = ["pydantic==2.14.4"]
+dependencies = [
+    "pydantic==2.14.4",
+    "fastapi==0.165.0",
+    "uvicorn==0.55.0",
+]
 readme = "README.md"
 
 [project.scripts]
-tracemind = "tracemind.__main__:main"
+prior-checklist = "prior.checklist.__main__:main"
 prior = "prior.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["tracemind*", "prior*"]
+include = ["prior*", "console*"]

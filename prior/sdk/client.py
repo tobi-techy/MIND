@@ -367,7 +367,10 @@ class Prior:
             raise PriorValidationError(
                 "time_order_violation: snapshot.seen_at <= decided_at <= recorded_at"
             )
-        snapshot = Snapshot(seen_at=seen, facts=facts or {})
+        from prior.sdk.facts import price_warnings
+
+        filled_facts, warnings = price_warnings(facts or {}, _instrument(instrument).model_dump() if instrument is not None else None, decided)
+        snapshot = Snapshot(seen_at=seen, facts=filled_facts)
         body: dict[str, Any] = {
             "id": case_id,
             "action": action,
@@ -395,6 +398,8 @@ class Prior:
             body["size"] = Size(quote_amount=size_usd).model_dump(mode="json")
         if reasoning is not None:
             body["reasoning"] = reasoning
+        if warnings:
+            body["warnings"] = warnings
         if recall is not None:
             body["recalled"] = _recalled_block(recall)
         slot = self._queue.submit(body)
@@ -429,6 +434,8 @@ class Prior:
         payload.setdefault("trace_id", trace_id)
         payload.setdefault("action", action)
         recorded_case = RecordedCase.model_validate(payload)
+        if warnings and not recorded_case.warnings:
+            recorded_case = recorded_case.model_copy(update={"warnings": warnings})
         return recorded_case.model_copy(
             update={"queued": False, "spilled": False, "accepted": True, "error": None}
         )

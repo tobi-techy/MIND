@@ -2,13 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from prior.core.errors import PriorError
-from prior.core.models import Case, Outcome, RuleVersion, Subject
+from prior.core.models import (
+    ApiKey,
+    Case,
+    CheckBack,
+    CheckBackReading,
+    EvalSummary,
+    Execution,
+    Outcome,
+    RuleChange,
+    RuleVersion,
+    Subject,
+)
 from prior.core.time import VisibleAt, as_utc, visible_at
+from prior.services.checkback import MAX_ATTEMPTS, schedule_checkbacks
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases (
@@ -38,6 +53,57 @@ CREATE TABLE IF NOT EXISTS subjects (
     payload TEXT NOT NULL,
     known_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS checkbacks (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    horizon TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS checkback_readings (
+    id TEXT PRIMARY KEY,
+    checkback_id TEXT NOT NULL,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS executions (
+    case_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (case_id, version)
+);
+CREATE TABLE IF NOT EXISTS rule_changes (
+    id TEXT PRIMARY KEY,
+    rule_version_id TEXT NOT NULL,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_key_revocations (
+    key_id TEXT PRIMARY KEY,
+    known_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS eval_reports (
+    id TEXT PRIMARY KEY,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS idempotency (
+    key_id TEXT NOT NULL,
+    idem_key TEXT NOT NULL,
+    body_hash TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    known_at TEXT NOT NULL,
+    PRIMARY KEY (key_id, idem_key)
+);
 CREATE TABLE IF NOT EXISTS cases_seen (id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes_seen (
     case_id TEXT NOT NULL,
@@ -53,6 +119,20 @@ _APPEND_ONLY = (
     ("outcomes_no_delete", "outcomes", "DELETE"),
     ("rule_versions_no_update", "rule_versions", "UPDATE"),
     ("rule_versions_no_delete", "rule_versions", "DELETE"),
+    ("checkbacks_no_update", "checkbacks", "UPDATE"),
+    ("checkbacks_no_delete", "checkbacks", "DELETE"),
+    ("readings_no_update", "checkback_readings", "UPDATE"),
+    ("readings_no_delete", "checkback_readings", "DELETE"),
+    ("executions_no_update", "executions", "UPDATE"),
+    ("executions_no_delete", "executions", "DELETE"),
+    ("rule_changes_no_update", "rule_changes", "UPDATE"),
+    ("rule_changes_no_delete", "rule_changes", "DELETE"),
+    ("api_keys_no_update", "api_keys", "UPDATE"),
+    ("api_keys_no_delete", "api_keys", "DELETE"),
+    ("revocations_no_update", "api_key_revocations", "UPDATE"),
+    ("revocations_no_delete", "api_key_revocations", "DELETE"),
+    ("evals_no_update", "eval_reports", "UPDATE"),
+    ("evals_no_delete", "eval_reports", "DELETE"),
 )
 
 
@@ -133,14 +213,23 @@ class Store:
 
     def visible_at(self, t: datetime) -> VisibleAt:
         cutoff = as_utc(t)
-        return visible_at(
+        view = visible_at(
             {
                 "cases": self._load_cases(),
                 "outcomes": self._load_outcomes(),
-                "rule_versions": self._load_rules(),
+                "rule_versions": self._rules_closed_at(cutoff),
                 "subjects": self._load_subjects(),
             },
             cutoff,
+        )
+        return VisibleAt(
+            as_of=view.as_of,
+            cases=tuple(self._decorate_case(case, cutoff) for case in view.cases),
+            outcomes=view.outcomes,
+            rule_versions=view.rule_versions,
+            subjects=view.subjects,
+            pending_outcome_case_ids=view.pending_outcome_case_ids,
+            excluded_as_future=view.excluded_as_future,
         )
 
     def cases(self, as_of: datetime) -> tuple[Case, ...]:
@@ -151,6 +240,14 @@ class Store:
 
     def rule_versions(self, as_of: datetime) -> tuple[RuleVersion, ...]:
         return self.visible_at(as_of).rule_versions
+
+    def memory_versions(self, as_of: datetime) -> tuple[RuleVersion, ...]:
+        """Every version knowable at as_of, including ones recall no longer uses."""
+        return tuple(
+            rule
+            for rule in self._rules_closed_at(as_utc(as_of))
+            if rule.known_at <= as_utc(as_of) and rule.valid_from <= as_utc(as_of)
+        )
 
     def subjects(self, as_of: datetime) -> tuple[Subject, ...]:
         return self.visible_at(as_of).subjects
@@ -171,6 +268,15 @@ class Store:
         for obj in (*self._load_cases(), *self._load_rules(), *self._load_subjects()):
             if obj.id == object_id:
                 return obj.known_at
+        for reading in self._load_readings():
+            if reading.id == object_id or reading.checkback_id == object_id:
+                return reading.known_at
+        row = self._conn.execute(
+            "SELECT known_at FROM checkbacks WHERE id = ?",
+            (object_id,),
+        ).fetchone()
+        if row is not None:
+            return as_utc(datetime.fromisoformat(row["known_at"]))
         return None
 
     def record_case(self, case: Case) -> Case:
@@ -195,18 +301,24 @@ class Store:
         self._bound(case.known_at, self._input_times(case.inputs))
         if self._conn.execute("SELECT 1 FROM cases WHERE id = ?", (case.id,)).fetchone():
             raise PriorError("conflict", f"case {case.id} already exists", field="id")
-        stored = case.model_copy(update={"outcome": None})
-        self._conn.execute(
-            "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at) VALUES (?, ?, ?, ?, ?)",
-            (
-                stored.id,
-                stored.model_dump_json(),
-                stored.decided_at.isoformat(),
-                stored.recorded_at.isoformat(),
-                stored.known_at.isoformat(),
-            ),
-        )
-        self._conn.commit()
+        stored = case.model_copy(update={"outcome": None, "check_backs": (), "execution": None})
+        try:
+            self._conn.execute(
+                "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at) VALUES (?, ?, ?, ?, ?)",
+                (
+                    stored.id,
+                    stored.model_dump_json(),
+                    stored.decided_at.isoformat(),
+                    stored.recorded_at.isoformat(),
+                    stored.known_at.isoformat(),
+                ),
+            )
+            for item in schedule_checkbacks(stored):
+                self._insert_checkback(item)
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
         return stored
 
     def record_outcome(self, outcome: Outcome) -> Outcome:
@@ -312,3 +424,282 @@ class Store:
     def _load_subjects(self) -> tuple[Subject, ...]:
         rows = self._conn.execute("SELECT payload FROM subjects").fetchall()
         return tuple(Subject.model_validate_json(row["payload"]) for row in rows)
+
+    def due_checkbacks(self, now: datetime) -> tuple[CheckBack, ...]:
+        clock = as_utc(now)
+        due: list[CheckBack] = []
+        for item in self._load_checkbacks():
+            readings = self.checkback_readings(item.id)
+            latest = readings[-1] if readings else None
+            if latest is not None and latest.status == "settled":
+                continue
+            if latest is not None and latest.status == "failed" and latest.attempts >= MAX_ATTEMPTS:
+                continue
+            ready = item.due_at <= clock
+            if latest is not None and latest.next_retry_at is not None:
+                ready = latest.next_retry_at <= clock
+            if ready:
+                due.append(item)
+        return tuple(due)
+
+    def case_checkbacks(self, case_id: str) -> tuple[CheckBack, ...]:
+        return tuple(item for item in self._load_checkbacks() if item.case_id == case_id)
+
+    def checkback_readings(self, checkback_id: str) -> tuple[CheckBackReading, ...]:
+        return tuple(row for row in self._load_readings() if row.checkback_id == checkback_id)
+
+    def append_checkback_reading(self, reading: CheckBackReading) -> None:
+        if reading.known_at < reading.due_at:
+            raise PriorError("time_order_violation", "known_at cannot be earlier than due_at", field="known_at")
+        self._conn.execute(
+            "INSERT INTO checkback_readings (id, checkback_id, known_at, payload) VALUES (?, ?, ?, ?)",
+            (reading.id, reading.checkback_id, reading.known_at.isoformat(), reading.model_dump_json()),
+        )
+        self._conn.commit()
+
+    def latest_outcome(self, case_id: str) -> Outcome | None:
+        found = [item for item in self._load_outcomes() if item.case_id == case_id]
+        if not found:
+            return None
+        return max(found, key=lambda item: item.version)
+
+    def record_execution(self, execution: Execution) -> Execution:
+        self._require_case(execution.case_id)
+        self._conn.execute(
+            "INSERT INTO executions (case_id, version, known_at, payload) VALUES (?, ?, ?, ?)",
+            (execution.case_id, execution.version, execution.known_at.isoformat(), execution.model_dump_json()),
+        )
+        self._conn.commit()
+        return execution
+
+    def get_rule(self, rule_id: str) -> RuleVersion:
+        matched = [rule for rule in self._load_rules() if rule.id == rule_id or rule.handle == rule_id]
+        if not matched:
+            raise PriorError("not_found", f"no rule {rule_id}", field="id")
+        exact = [rule for rule in matched if rule.id == rule_id]
+        if exact:
+            return exact[0]
+        return max(matched, key=lambda rule: rule.version)
+
+    def record_rule_change(self, change: RuleChange) -> RuleChange:
+        self._conn.execute(
+            "INSERT INTO rule_changes (id, rule_version_id, known_at, payload) VALUES (?, ?, ?, ?)",
+            (change.id, change.rule_version_id, change.known_at.isoformat(), change.model_dump_json()),
+        )
+        self._conn.commit()
+        return change
+
+    def issue_key(
+        self,
+        *,
+        name: str,
+        env: str,
+        scopes: tuple[str, ...],
+        agent_id: str,
+        synthetic: bool,
+        now: datetime,
+    ) -> tuple[ApiKey, str]:
+        if env not in {"test", "live"}:
+            raise PriorError("invalid_request", "env must be test or live", field="env")
+        allowed = {"record", "recall", "read", "admin"}
+        if not scopes or any(scope not in allowed for scope in scopes):
+            raise PriorError("invalid_request", "scopes must be record, recall, read, or admin", field="scopes")
+        clock = as_utc(now)
+        token = f"pr_{env}_" + secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        key = ApiKey(
+            id=f"key_{uuid4().hex}",
+            name=name,
+            prefix=token[:16],
+            env=env,  # type: ignore[arg-type]
+            scopes=scopes,  # type: ignore[arg-type]
+            agent_id=agent_id,
+            created_at=clock,
+            known_at=clock,
+            synthetic=synthetic,
+        )
+        self._conn.execute(
+            "INSERT INTO api_keys (id, token_hash, known_at, payload) VALUES (?, ?, ?, ?)",
+            (key.id, digest, clock.isoformat(), key.model_dump_json()),
+        )
+        self._conn.commit()
+        return key, token
+
+    def authenticate(self, token: str) -> ApiKey | None:
+        if not token.startswith(("pr_live_", "pr_test_")):
+            return None
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        row = self._conn.execute(
+            "SELECT id, payload FROM api_keys WHERE token_hash = ?",
+            (digest,),
+        ).fetchone()
+        if row is None:
+            return None
+        key = ApiKey.model_validate_json(row["payload"])
+        revoked = self._conn.execute(
+            "SELECT known_at FROM api_key_revocations WHERE key_id = ?",
+            (key.id,),
+        ).fetchone()
+        if revoked is None:
+            return key
+        return key.model_copy(update={"revoked_at": as_utc(datetime.fromisoformat(revoked["known_at"]))})
+
+    def revoke_key(self, key_id: str, at: datetime) -> ApiKey:
+        row = self._conn.execute("SELECT payload FROM api_keys WHERE id = ?", (key_id,)).fetchone()
+        if row is None:
+            raise PriorError("not_found", f"no key {key_id}", field="key_id")
+        clock = as_utc(at)
+        try:
+            self._conn.execute(
+                "INSERT INTO api_key_revocations (key_id, known_at) VALUES (?, ?)",
+                (key_id, clock.isoformat()),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise PriorError("conflict", f"key {key_id} is already revoked") from exc
+        self._conn.commit()
+        return ApiKey.model_validate_json(row["payload"]).model_copy(update={"revoked_at": clock})
+
+    def list_keys(self, as_of: datetime) -> tuple[ApiKey, ...]:
+        cutoff = as_utc(as_of)
+        found: list[ApiKey] = []
+        rows = self._conn.execute("SELECT id, payload, known_at FROM api_keys").fetchall()
+        for row in rows:
+            if as_utc(datetime.fromisoformat(row["known_at"])) > cutoff:
+                continue
+            key = ApiKey.model_validate_json(row["payload"])
+            revoked = self._conn.execute(
+                "SELECT known_at FROM api_key_revocations WHERE key_id = ?",
+                (key.id,),
+            ).fetchone()
+            if revoked is not None and as_utc(datetime.fromisoformat(revoked["known_at"])) <= cutoff:
+                key = key.model_copy(update={"revoked_at": as_utc(datetime.fromisoformat(revoked["known_at"]))})
+            found.append(key)
+        return tuple(found)
+
+    def save_eval(self, report: EvalSummary) -> EvalSummary:
+        self._conn.execute(
+            "INSERT INTO eval_reports (id, known_at, payload) VALUES (?, ?, ?)",
+            (report.id, report.known_at.isoformat(), report.model_dump_json()),
+        )
+        self._conn.commit()
+        return report
+
+    def latest_eval(self, as_of: datetime, agent_id: str | None = None) -> EvalSummary | None:
+        cutoff = as_utc(as_of)
+        rows = self._conn.execute("SELECT payload, known_at FROM eval_reports").fetchall()
+        visible = [
+            EvalSummary.model_validate_json(row["payload"])
+            for row in rows
+            if as_utc(datetime.fromisoformat(row["known_at"])) <= cutoff
+        ]
+        if agent_id is not None:
+            visible = [item for item in visible if item.dataset in {None, agent_id}]
+        if not visible:
+            return None
+        return max(visible, key=lambda item: item.known_at)
+
+    def remember_idempotency(self, key_id: str, idem_key: str, body_hash: str, status: int, response_json: str, now: datetime) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO idempotency (key_id, idem_key, body_hash, status, response_json, known_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (key_id, idem_key, body_hash, status, response_json, as_utc(now).isoformat()),
+        )
+        self._conn.commit()
+
+    def idempotency(self, key_id: str, idem_key: str) -> tuple[str, int, str] | None:
+        row = self._conn.execute(
+            "SELECT body_hash, status, response_json FROM idempotency WHERE key_id = ? AND idem_key = ?",
+            (key_id, idem_key),
+        ).fetchone()
+        if row is None:
+            return None
+        return row["body_hash"], int(row["status"]), row["response_json"]
+
+    def _insert_checkback(self, item: CheckBack) -> None:
+        self._conn.execute(
+            "INSERT INTO checkbacks (id, case_id, horizon, due_at, known_at, payload) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                item.id,
+                item.case_id,
+                item.horizon,
+                item.due_at.isoformat(),
+                item.known_at.isoformat(),
+                item.model_dump_json(),
+            ),
+        )
+
+    def _decorate_case(self, case: Case, cutoff: datetime) -> Case:
+        checkbacks = []
+        for item in self.case_checkbacks(case.id):
+            if item.known_at > cutoff:
+                continue
+            readings = [
+                row
+                for row in self.checkback_readings(item.id)
+                if row.known_at <= cutoff
+            ]
+            if not readings:
+                checkbacks.append(item)
+                continue
+            latest = readings[-1]
+            checkbacks.append(
+                item.model_copy(
+                    update={
+                        "status": latest.status,
+                        "known_at": latest.known_at,
+                        "price_usd": latest.price_usd,
+                        "liquidity_usd": latest.liquidity_usd,
+                        "sol_price_usd": latest.sol_price_usd,
+                        "resolution": latest.resolution,
+                        "source": latest.source,
+                        "attempts": latest.attempts,
+                        "error": latest.error,
+                    }
+                )
+            )
+        execution = self._execution_at(case.id, cutoff)
+        return case.model_copy(update={"check_backs": tuple(checkbacks), "execution": execution})
+
+    def _execution_at(self, case_id: str, cutoff: datetime) -> Execution | None:
+        rows = self._conn.execute(
+            "SELECT payload, known_at FROM executions WHERE case_id = ? ORDER BY version",
+            (case_id,),
+        ).fetchall()
+        visible = [
+            Execution.model_validate_json(row["payload"])
+            for row in rows
+            if as_utc(datetime.fromisoformat(row["known_at"])) <= cutoff
+        ]
+        return visible[-1] if visible else None
+
+    def _rules_closed_at(self, cutoff: datetime) -> tuple[RuleVersion, ...]:
+        changes: dict[str, list[RuleChange]] = {}
+        for change in self._load_rule_changes():
+            if change.known_at <= cutoff:
+                changes.setdefault(change.rule_version_id, []).append(change)
+        closed: list[RuleVersion] = []
+        for rule in self._load_rules():
+            applicable = changes.get(rule.id, [])
+            if not applicable:
+                closed.append(rule)
+                continue
+            earliest = min(applicable, key=lambda item: item.at)
+            status = "revoked" if any(item.change == "revoked" for item in applicable) else "replaced"
+            closed.append(rule.model_copy(update={"valid_to": earliest.at, "status": status}))
+        return tuple(closed)
+
+    def _load_checkbacks(self) -> tuple[CheckBack, ...]:
+        rows = self._conn.execute("SELECT payload FROM checkbacks").fetchall()
+        return tuple(CheckBack.model_validate_json(row["payload"]) for row in rows)
+
+    def _load_readings(self) -> tuple[CheckBackReading, ...]:
+        rows = self._conn.execute(
+            "SELECT payload FROM checkback_readings ORDER BY known_at, id"
+        ).fetchall()
+        return tuple(CheckBackReading.model_validate_json(row["payload"]) for row in rows)
+
+    def _load_rule_changes(self) -> tuple[RuleChange, ...]:
+        rows = self._conn.execute("SELECT payload FROM rule_changes").fetchall()
+        return tuple(RuleChange.model_validate_json(row["payload"]) for row in rows)

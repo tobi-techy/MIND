@@ -9,8 +9,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import tracemind.store as store_mod
-from tracemind import (
+import prior.checklist.store as store_mod
+from prior.checklist import (
     Context,
     Decision,
     Episode,
@@ -144,7 +144,7 @@ class StoreTests(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT)
         listed = subprocess.run(
-            [sys.executable, "-m", "tracemind", "list", str(FIXTURE_EPISODES)],
+            [sys.executable, "-m", "prior.checklist", "list", str(FIXTURE_EPISODES)],
             cwd=ROOT,
             check=True,
             capture_output=True,
@@ -154,7 +154,7 @@ class StoreTests(unittest.TestCase):
         self.assertIn("fixture-episode-1", listed.stdout)
         self.assertIn("synthetic", listed.stdout)
         shown = subprocess.run(
-            [sys.executable, "-m", "tracemind", "read", str(FIXTURE_EPISODES), "fixture-episode-1"],
+            [sys.executable, "-m", "prior.checklist", "read", str(FIXTURE_EPISODES), "fixture-episode-1"],
             cwd=ROOT,
             check=True,
             capture_output=True,

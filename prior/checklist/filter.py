@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Sequence
 
-from tracemind.time import as_utc, parse_utc
+from prior.checklist.time import as_utc, parse_utc
 
 
 def decision_at(decision_time: datetime | str) -> datetime:

@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from prior.core.models import Instrument, Size, Snapshot
 from prior.sdk.time import UtcDateTime
 
 DecisionHint = Literal["skip", "proceed", "size_x0.5", "max_leverage_3"]
@@ -25,32 +26,6 @@ Kind = Literal["spot", "prediction", "perp"]
 
 class SdkModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
-
-
-class Instrument(SdkModel):
-    model_config = ConfigDict(extra="forbid")
-
-    chain: str | None = None
-    mint: str | None = None
-    symbol: str | None = None
-    market_id: str | None = None
-    venue: str | None = None
-
-
-class Size(SdkModel):
-    model_config = ConfigDict(extra="forbid")
-
-    quote_ccy: str = "USDC"
-    quote_amount: float
-    leverage: float | None = None
-    probability: float | None = None
-
-
-class Snapshot(SdkModel):
-    model_config = ConfigDict(extra="forbid")
-
-    seen_at: UtcDateTime
-    facts: dict[str, Any] = Field(default_factory=dict)
 
 
 class RuleHit(SdkModel):
@@ -101,6 +76,7 @@ class RecordedCase(SdkModel):
     spilled: bool = False
     accepted: bool = True
     error: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CaseSummary(SdkModel):

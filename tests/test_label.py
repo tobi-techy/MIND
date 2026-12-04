@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from tracemind.label import label_outcome
+from prior.checklist.label import label_outcome
 
 FIRST = datetime(2025, 3, 1, tzinfo=timezone.utc)
 

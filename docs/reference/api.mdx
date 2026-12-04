@@ -26,3 +26,6 @@ The REST API isn't live yet. The Python client already speaks it, so code writte
 | `GET` | `/cases` | read |
 | `GET` | `/cases/{id}` | read |
 | `POST` | `/cases/{id}/replay` | read |
+| `POST` | `/mcp` | recall, record |
+
+`/mcp` is live: it serves the hosted MCP server over streamable HTTP, described in [Prior MCP server](/agents/mcp). The `/v1` endpoints above are still planned.

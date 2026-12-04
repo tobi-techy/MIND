@@ -8,6 +8,7 @@ import sys
 from typing import Any, TextIO
 
 from prior.core.errors import PriorError
+from prior.core.models import ApiKey
 from prior.mcp.tools import TOOLS, call_tool
 from prior.store import Store
 
@@ -18,10 +19,21 @@ PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
 _SECRET = re.compile(r"pr_(?:live|test)_[A-Za-z0-9_\-]{8,}")
 SERVER_INFO = {"name": "prior-mcp", "version": "0.1.0"}
 INSTRUCTIONS = (
-    "Prior reads and writes one local store. prior_recall advises; it does not decide. "
-    "prior_propose_rule appends a proposed version and does not promote. "
-    "A proposal is not a current rule. Pass as_of. Do not invent tokens, prices, or outcomes."
+    "Call prior_check before every trade. Respect skip. On size_down, halve size. "
+    "Call prior_log after. Prior advises; you decide. Never invent prices or outcomes."
 )
+TOOL_SCOPES: dict[str, tuple[str, ...]] = {
+    "prior_recall": ("recall",),
+    "prior_record_case": ("record",),
+    "prior_list_cases": ("read",),
+    "prior_get_rule": ("read",),
+    "prior_propose_rule": ("record",),
+    "prior_check": ("recall", "record"),
+    "prior_log": ("record",),
+    "prior_rules": ("read",),
+    "prior_approve_rule": ("record",),
+    "prior_reject_rule": ("record",),
+}
 
 
 def serve(store: Store, stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
@@ -37,7 +49,7 @@ def serve(store: Store, stdin: TextIO | None = None, stdout: TextIO | None = Non
         outgoing.flush()
 
 
-def handle(store: Store, raw: str) -> dict[str, Any] | None:
+def handle(store: Store, raw: str, *, key: ApiKey | None = None) -> dict[str, Any] | None:
     try:
         message = json.loads(raw)
     except json.JSONDecodeError:
@@ -71,7 +83,7 @@ def handle(store: Store, raw: str) -> dict[str, Any] | None:
             body["resultType"] = "complete"
         return _result(request_id, body)
     if method == "tools/call":
-        return _result(request_id, _call(store, params, modern=version == MODERN_VERSION))
+        return _result(request_id, _call(store, params, modern=version == MODERN_VERSION, key=key))
     return _error(request_id, -32601, "Method not found")
 
 
@@ -96,15 +108,28 @@ def _discover() -> dict[str, Any]:
     }
 
 
-def _call(store: Store, params: dict[str, Any], *, modern: bool) -> dict[str, Any]:
+def _call(
+    store: Store,
+    params: dict[str, Any],
+    *,
+    modern: bool,
+    key: ApiKey | None = None,
+) -> dict[str, Any]:
     name = params.get("name")
     if not isinstance(name, str) or not name:
         return _tool_error("tool name is required", "invalid_request", "name", modern=modern)
     arguments = params.get("arguments") or {}
+    if not isinstance(arguments, dict):
+        return _tool_error("arguments must be an object", "invalid_request", "arguments", modern=modern)
+    if key is not None:
+        denied = denial(key, name, arguments)
+        if denied is not None:
+            return _tool_error(denied[1], denied[0], denied[2], modern=modern)
+        arguments = {**arguments, "agent_id": key.agent_id}
     if _SECRET.search(json.dumps(arguments, default=str)):
         return _tool_error("refusing a value that looks like an API key", "invalid_request", None, modern=modern)
     try:
-        payload = call_tool(store, name, arguments)
+        payload = call_tool(store, name, arguments, key=key)
     except PriorError as exc:
         return _tool_error(str(exc), exc.type, exc.field, modern=modern)
     except (KeyError, TypeError, ValueError) as exc:
@@ -120,6 +145,19 @@ def _call(store: Store, params: dict[str, Any], *, modern: bool) -> dict[str, An
     if modern:
         body["resultType"] = "complete"
     return body
+
+
+def denial(key: ApiKey, name: str, arguments: dict[str, Any]) -> tuple[str, str, str | None] | None:
+    """The error type, message and field for a call this key may not make, or None."""
+    held = arguments.get("agent_id")
+    if held is not None and held != key.agent_id:
+        return "forbidden_scope", "this key belongs to another agent", "agent_id"
+    if "admin" in key.scopes:
+        return None
+    missing = [scope for scope in TOOL_SCOPES.get(name, ()) if scope not in key.scopes]
+    if missing:
+        return "forbidden_scope", f"this key lacks the {missing[0]} scope", None
+    return None
 
 
 def _tool_error(message: str, error_type: str, field: str | None, *, modern: bool) -> dict[str, Any]:

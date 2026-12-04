@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -12,11 +13,14 @@ from prior.core.models import (
     Case,
     Instrument,
     Outcome,
+    RecallResult,
+    Recalled,
     RuleEffect,
     RuleVersion,
     Snapshot,
 )
 from prior.core.time import parse_utc
+from prior.replay import replay
 from prior.store.sqlite import Store
 from prior.adapters.jupiter_predict import (
     BASELINE_AGENT,
@@ -24,10 +28,12 @@ from prior.adapters.jupiter_predict import (
     WINDOW_END,
     CoinGeckoSpot,
     JupiterClient,
+    _default_recall,
     backfill_returns,
     case_id_for,
     decide,
     facts_for,
+    live_cycle,
     markets_from_events,
     outcome_for,
     paper_pnl_pct,
@@ -595,3 +601,106 @@ class BackfillTests(unittest.TestCase):
         again = backfill_returns(self.store, T0 + timedelta(minutes=10))
         self.assertEqual(again["return_versions_written"], 0)
         self.assertEqual(again["returns_missing_no_price"], 0)
+
+
+class DefaultRecallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.dir.name) / "prior.db")
+        self.facts = {"yes_price_usd": 0.72, "implied_probability": 0.72}
+        self.evidence = fixture_case("case_evidence_9", T0 - timedelta(days=2), facts=self.facts)
+        self.store.record_case(self.evidence)
+        self.store.record_outcome(
+            Outcome(
+                case_id=self.evidence.id,
+                version=1,
+                settled_at=T0 - timedelta(days=1),
+                settled_by="manual",
+                label="win",
+                known_at=T0 - timedelta(days=1),
+                synthetic=True,
+                inputs=(self.evidence.id,),
+            )
+        )
+        self.store.record_rule(
+            RuleVersion(
+                id="rv_size_half",
+                rule_id="rule_size_half",
+                handle="R-size",
+                agent_id=RECALL_AGENT,
+                condition={"all": [{"fact": "yes_price_usd", "op": ">=", "value": 0.6}]},
+                effect=RuleEffect(type="size_multiplier", value=0.5),
+                text="Halve the size when the YES buy price is at or above 0.6.",
+                evidence=(self.evidence.id,),
+                valid_from=T0 - timedelta(hours=1),
+                known_at=T0 - timedelta(hours=1),
+                synthetic=True,
+            )
+        )
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.dir.cleanup()
+
+    def test_default_recall_serves_the_replay_call_it_is_stored_from(self) -> None:
+        snapshot = Snapshot(seen_at=T0, facts=self.facts)
+        result = _default_recall(self.store, snapshot, T0, agent_id=RECALL_AGENT)
+        self.assertIsInstance(result, RecallResult)
+        self.assertEqual(result.as_of, T0)
+        self.assertEqual(
+            [(item.type, item.id, item.matched) for item in result.retrieved],
+            [("rule", "rv_size_half", True)],
+        )
+        self.assertIn(self.evidence.id, {item["id"] for item in result.similar_cases})
+
+        case = _case("bet_yes").model_copy(
+            update={
+                "recalled": Recalled(
+                    trace_id=result.trace_id,
+                    cutoff=result.as_of,
+                    retrieved=result.retrieved,
+                    max_known_at=result.max_known_at,
+                )
+            }
+        )
+        self.store.record_case(case)
+        audit = replay(self.store, case.id)
+        self.assertTrue(audit.replay_match)
+        self.assertTrue(audit.passed)
+
+
+class LiveCycleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = Path(self.dir.name) / "book" / "prior.db"
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def test_one_tick_records_both_arms_and_reexplains_them(self) -> None:
+        close = int(parse_utc("2026-12-07T18:00:00Z").timestamp())
+        routes = {
+            EVENTS.format("crypto"): _event(_market(closeTime=close)),
+            EVENTS.format("sports"): {"data": []},
+            EVENTS.format("esports"): {"data": []},
+            SPOT: {"solana": {"usd": 70.48}},
+        }
+        summary = live_cycle(self.db, transport=MapTransport(routes))
+        self.assertEqual(summary["errors"], [])
+        self.assertEqual(summary["recorded_cases"], 2)
+        self.assertGreaterEqual(summary["markets_open_in_window"], 1)
+        lines = (self.db.parent / "cycles.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["recorded_cases"], 2)
+
+        store = Store(self.db)
+        try:
+            for arm in ("recall", "baseline"):
+                audit = replay(store, case_id_for(arm, "POLY-1-0"))
+                self.assertTrue(audit.replay_match, arm)
+                self.assertTrue(audit.passed, arm)
+            recalled = store.decision_record(case_id_for("recall", "POLY-1-0"))
+            self.assertIsNotNone(recalled.recalled)
+            self.assertEqual(recalled.agent_id, RECALL_AGENT)
+        finally:
+            store.close()

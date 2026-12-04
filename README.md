@@ -388,7 +388,7 @@ Spot prices: Data by CoinGecko API.
 
 ## Status
 
-Prior is being built in the open for the Solana **Perps and Prediction** hackathon. Submissions close Tue 8 Dec 2026.
+Prior is being built in the open for the Solana **Perps and Prediction** hackathon. Submissions close Tue 8 Dec 2026, 22:00 WAT.
 
 | Piece | What it does | State |
 |---|---|---|

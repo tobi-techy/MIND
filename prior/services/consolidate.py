@@ -15,7 +15,7 @@ from typing import Any
 from prior.core.conditions import matches
 from prior.core.models import Case, RuleEffect, RuleVersion
 from prior.core.time import as_utc
-from prior.services.gate_stats import FDR_Q, Gate, Screen, benjamini_hochberg_q, fired_by
+from prior.services.gate_stats import FDR_Q, SKIPPED, Gate, Screen, benjamini_hochberg_q, fired_by
 from prior.store.ports import CaseStore
 
 __all__ = (
@@ -99,7 +99,7 @@ def consolidate(
             evidence=evidence,
             handle="R-evidence",
             fired=fired,
-            undoings=sum(1 for case in fired if _lost_money(case)),
+            statistic=SKIPPED,
         )
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
@@ -275,9 +275,10 @@ def _lost_money(case: Case) -> bool:
     Evidence is the realized return, not the excess. A favourite bet is priced
     at the benchmark's own price, so its excess is zero by construction, win or
     lose, and an excess filter hides every prediction case from proposal. The
-    gate still screens each candidate on its excess, so admitting a case here
-    can only add a hypothesis, never promote one. A skip is not a decision that
-    lost: it takes no position, and its decision return is a counterfactual.
+    gate screens each candidate on what a skip in its fired cases would have
+    earned, so admitting a case here can only add a hypothesis, never promote
+    one. A skip is not a decision that lost: it takes no position, and its
+    decision return is a counterfactual.
     """
 
     if case.action == "skip":

@@ -265,7 +265,7 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
             [(screen.rejected, screen.stats, screen.holdout, screen.p_value) for screen in with_skips.screened],
             [(screen.rejected, screen.stats, screen.holdout, screen.p_value) for screen in without_skips.screened],
         )
-        self.assertIn("fdr", with_skips.screened[0].rejected)
+        self.assertIn("no_holdout", with_skips.screened[0].rejected)
         self.assertEqual(len(with_skips.screened[0].evidence), MIN_EVIDENCE)
 
     def test_nothing_is_promoted_and_the_current_rule_stays_current(self) -> None:

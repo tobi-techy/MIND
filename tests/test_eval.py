@@ -49,7 +49,7 @@ def settled(case_id: str, when, *, loss: bool, top10: int | None = None, facts: 
             "pnl_usd": pnl,
             "attribution": Attribution(
                 benchmark="SOL",
-                benchmark_return_pct=1.0,
+                benchmark_return_pct=pnl / 2.0,
                 excess_return_pct=pnl / 2.0,
                 decision_return_pct=pnl,
             ),

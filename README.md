@@ -319,6 +319,37 @@ Does memory actually help? Prior answers that with a **walk-forward eval** over 
 
 The report lists every decision where the arms disagree, with the real outcome beside it. It doesn't name a winner for you.
 
+<!-- replay-set:start -->
+Prior replay set, 542 cases, Sep to Nov 2026. 542 of them settled, read as of 2026-12-04T10:34:24.682943Z.
+
+| Agent | Arm | Cases | Skips | Mean excess when proceed (%) |
+|---|---|---|---|---|
+| `ag_replay_prediction` | `no_memory` | 36 | 0 | 33.2021 |
+| `ag_replay_prediction` | `raw_notes` | 36 | 2 | 8.29398 |
+| `ag_replay_prediction` | `rules_no_checkback` | 36 | 0 | 33.2021 |
+| `ag_replay_prediction` | `prior` | 36 | 0 | 33.2021 |
+| `ag_replay_prediction` | `shuffled` | 36 | 0 | 33.2021 |
+| `ag_replay_spot` | `no_memory` | 506 | 0 | 0.0788971 |
+| `ag_replay_spot` | `raw_notes` | 506 | 0 | 0.0788971 |
+| `ag_replay_spot` | `rules_no_checkback` | 506 | 0 | 0.0788971 |
+| `ag_replay_spot` | `prior` | 506 | 393 | -0.325771 |
+| `ag_replay_spot` | `shuffled` | 506 | 0 | 0.0788971 |
+
+| Agent | Metric | `prior - no_memory` | 95% CI |
+|---|---|---|---|
+| `ag_replay_prediction` | paired mean weighted excess, % per case, skip counted as 0 | 0 | [0, 0] |
+| `ag_replay_spot` | paired mean weighted excess, % per case, skip counted as 0 | -0.151648 | [-0.820938, 0.529609] |
+
+Replay audit over the full set: 542 cases, 0 lookahead violations, passed true. Leak sweep: 544 cutoffs, 0 violations, passed true.
+
+The arms disagree on 395 decisions; `evals/report.json` lists each case id with its real outcome and excess beside it.
+
+Every case names 1048 decision-time sources and 542 outcome sources by public url and timestamp in `evals/dataset.json`. Data by Coingecko API.
+
+`ag_replay_prediction`: `prior` is 0 points per case against `no_memory`, interval [0, 0], so the interval spans zero and this set does not separate the two arms. The arms disagree on 2 of 36 decisions.
+`ag_replay_spot`: `prior` is -0.151648 points per case against `no_memory`, interval [-0.820938, 0.529609], so the interval spans zero and this set does not separate the two arms. The arms disagree on 393 of 506 decisions.
+<!-- replay-set:end -->
+
 ---
 
 ## Venues and adapters
@@ -455,3 +486,5 @@ Your agent keeps trading. `record` spills to disk and retries, and `recall` retu
 </p>
 
 <p align="center"><sub>prior · the past is known, the future is open</sub></p>
+
+

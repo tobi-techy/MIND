@@ -37,6 +37,7 @@ from prior.adapters.jupiter_predict import (
     markets_from_events,
     parse_market,
     select_markets,
+    spot_from_env,
     window_end,
 )
 from prior.adapters.prices.coingecko import CoinGeckoOnchainPrice
@@ -736,7 +737,7 @@ def run_tick(db_path: Path | None = None, *, transport: str = "in-process", mcp_
             store,
             jupiter,
             now=clock(),
-            sol=CoinGeckoSpot(UrlTransport(), clock),
+            sol=spot_from_env(UrlTransport(), clock),
             spot=spot,
             prior=hosted if hosted is not None else LocalPrior(store),
         )

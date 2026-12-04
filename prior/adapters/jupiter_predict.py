@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from prior.adapters.prices.coingecko import DEMO_BASE, PRO_BASE
 from prior.core.errors import PriorError
 from prior.core.models import (
     Attribution,
@@ -29,6 +30,9 @@ from prior.store.sqlite import Store
 
 JUPITER_BASE = "https://api.jup.ag/prediction/v1"
 COINGECKO_SPOT = "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd"
+COINGECKO_SPOT_PATH = "/simple/price?ids=solana&vs_currencies=usd"
+COINGECKO_KEY_ENV = "COINGECKO_API_KEY"
+COINGECKO_TIER_ENV = "COINGECKO_TIER"
 MICRO_USD = 1_000_000
 USER_AGENT = "prior-jupiter-predict/0.1"
 # Default cutoff: the last second of Tuesday 8 Dec 2026 in Africa/Lagos (UTC+1), 22:59:59Z.
@@ -48,6 +52,7 @@ _RUNNER_PCT = 100.0
 _DUMP_PCT = -50.0
 
 Transport = Callable[[str], Any]
+KeyedTransport = Callable[[str, dict[str, str]], Any]
 Clock = Callable[[], datetime]
 
 
@@ -484,10 +489,10 @@ class UrlTransport:
     def __init__(self, timeout: float = 20.0) -> None:
         self.timeout = timeout
 
-    def __call__(self, url: str) -> Any:
+    def __call__(self, url: str, headers: dict[str, str] | None = None) -> Any:
         request = urllib.request.Request(
             url,
-            headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+            headers={"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})},
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
@@ -527,13 +532,52 @@ class JupiterClient:
 
 
 class CoinGeckoSpot:
-    def __init__(self, transport: Transport, now: Clock) -> None:
+    """SOL/USD entry price for the spot benchmark. Keyed tier when a key is configured."""
+
+    def __init__(
+        self,
+        transport: Transport | KeyedTransport,
+        now: Clock,
+        *,
+        api_key: str = "",
+        tier: str = "pro",
+    ) -> None:
+        if tier not in {"pro", "demo"}:
+            raise ValueError("tier must be pro or demo")
         self._transport = transport
         self._now = now
+        self._api_key = api_key.strip()
+        self._tier = tier
 
     def sol_usd(self) -> tuple[float | None, datetime]:
-        payload = self._transport(COINGECKO_SPOT)
+        if not self._api_key:
+            payload = self._transport(COINGECKO_SPOT)
+        else:
+            payload = self._transport(
+                coingecko_spot_url(self._tier),
+                coingecko_spot_headers(self._tier, self._api_key),
+            )
         return sol_price_from_coingecko(payload), self._now()
+
+
+def coingecko_spot_url(tier: str) -> str:
+    return (PRO_BASE if tier == "pro" else DEMO_BASE) + COINGECKO_SPOT_PATH
+
+
+def coingecko_spot_headers(tier: str, api_key: str) -> dict[str, str]:
+    name = "x-cg-pro-api-key" if tier == "pro" else "x-cg-demo-api-key"
+    return {name: api_key}
+
+
+def spot_from_env(transport: Transport | KeyedTransport, now: Clock) -> CoinGeckoSpot:
+    """Spot source wired to the configured key. Falls back to the keyless public host."""
+
+    return CoinGeckoSpot(
+        transport,
+        now,
+        api_key=os.environ.get(COINGECKO_KEY_ENV, ""),
+        tier=os.environ.get(COINGECKO_TIER_ENV, "").strip() or "pro",
+    )
 
 
 def _decided_cases(
@@ -807,17 +851,29 @@ def _default_recall(
     )
 
 
-def live_cycle(db_path: Path | None = None, *, transport: Transport | None = None) -> dict[str, Any]:
+def live_cycle(
+    db_path: Path | None = None,
+    *,
+    transport: Transport | None = None,
+    api_key: str | None = None,
+    tier: str | None = None,
+) -> dict[str, Any]:
     path = db_path or Path(os.environ.get("PRIOR_JUPITER_DB", DEFAULT_DB))
     path.parent.mkdir(parents=True, exist_ok=True)
     store = Store(path)
     clock = lambda: datetime.now(timezone.utc)
     transport = transport or UrlTransport()
+    spot = CoinGeckoSpot(
+        transport,
+        clock,
+        api_key=os.environ.get(COINGECKO_KEY_ENV, "") if api_key is None else api_key,
+        tier=(os.environ.get(COINGECKO_TIER_ENV, "").strip() or "pro") if tier is None else tier,
+    )
     try:
         summary = run_cycle(
             store,
             JupiterClient(transport, clock),
-            CoinGeckoSpot(transport, clock),
+            spot,
             now=clock,
             recall_at=_default_recall,
         )

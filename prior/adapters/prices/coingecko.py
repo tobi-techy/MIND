@@ -61,11 +61,12 @@ Transport = Callable[[HttpRequest], HttpResponse]
 
 class CoinGeckoOnchainPrice:
     def __init__(self, api_key: str, *, tier: str = "pro", transport: Transport | None = None) -> None:
-        if not api_key or not api_key.strip():
+        key = api_key.strip()
+        if not key:
             raise ValueError("api_key is required")
         if tier not in {"pro", "demo"}:
             raise ValueError("tier must be pro or demo")
-        self._api_key = api_key
+        self._api_key = key
         self._tier = tier
         self._transport = transport or _urllib_transport
 

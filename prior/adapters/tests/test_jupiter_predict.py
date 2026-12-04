@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from prior.core.models import (
     Attribution,
@@ -26,11 +28,16 @@ from prior.adapters.jupiter_predict import (
     BASELINE_AGENT,
     RECALL_AGENT,
     WINDOW_END,
+    COINGECKO_KEY_ENV,
+    COINGECKO_SPOT,
+    COINGECKO_TIER_ENV,
     CoinGeckoSpot,
     JupiterClient,
     _default_recall,
     backfill_returns,
     case_id_for,
+    coingecko_spot_url,
+    spot_from_env,
     decide,
     facts_for,
     live_cycle,
@@ -421,6 +428,15 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(recall.agent_id, RECALL_AGENT)
         self.assertEqual(baseline.agent_id, BASELINE_AGENT)
 
+    def test_spot_fetch_failure_is_reported_not_silent(self) -> None:
+        routes = self._routes()
+        routes.pop(SPOT)
+        summary = self._cycle(MapTransport(routes), self.now)
+        self.assertEqual(summary["errors"], ["upstream_unavailable: " + SPOT])
+        self.assertIsNone(summary["sol_price_usd"])
+        recall = self.store.decision_record(case_id_for("recall", "POLY-1-0"))
+        self.assertEqual(recall.snapshot.facts["sol_price_usd_status"], "missing")
+
     def test_second_cycle_does_not_duplicate_and_writes_outcome(self) -> None:
         transport = MapTransport({**self._routes(), "https://api.jup.ag/prediction/v1/markets/POLY-1-0": _market()})
         first = self._cycle(transport, self.now)
@@ -685,7 +701,7 @@ class LiveCycleTests(unittest.TestCase):
             EVENTS.format("esports"): {"data": []},
             SPOT: {"solana": {"usd": 70.48}},
         }
-        summary = live_cycle(self.db, transport=MapTransport(routes))
+        summary = live_cycle(self.db, transport=MapTransport(routes), api_key="")
         self.assertEqual(summary["errors"], [])
         self.assertEqual(summary["recorded_cases"], 2)
         self.assertGreaterEqual(summary["markets_open_in_window"], 1)
@@ -704,3 +720,90 @@ class LiveCycleTests(unittest.TestCase):
             self.assertEqual(recalled.agent_id, RECALL_AGENT)
         finally:
             store.close()
+
+class KeyedTransport:
+    def __init__(self, payload: object = None, *, error: str | None = None) -> None:
+        self.payload = payload
+        self.error = error
+        self.calls: list[tuple[str, dict[str, str] | None]] = []
+
+    def __call__(self, url: str, headers: dict[str, str] | None = None) -> object:
+        self.calls.append((url, headers))
+        if self.error is not None:
+            raise RuntimeError(f"{self.error}: {url}")
+        return self.payload
+
+
+class SpotTests(unittest.TestCase):
+    PRICE = {"solana": {"usd": 70.48}}
+
+    def _spot(self, transport, **kwargs) -> CoinGeckoSpot:
+        return CoinGeckoSpot(transport, lambda: T0, **kwargs)
+
+    def test_configured_key_calls_pro_host_with_pro_header(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        price, at = self._spot(transport, api_key="cg-key").sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(at, T0)
+        self.assertEqual(
+            transport.calls,
+            [
+                (
+                    "https://pro-api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd",
+                    {"x-cg-pro-api-key": "cg-key"},
+                )
+            ],
+        )
+
+    def test_surrounding_whitespace_in_the_key_never_reaches_the_header(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        price, _ = self._spot(transport, api_key="\n  cg-key\n").sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(transport.calls, [(coingecko_spot_url("pro"), {"x-cg-pro-api-key": "cg-key"})])
+
+    def test_demo_tier_calls_demo_host_with_demo_header(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        price, _ = self._spot(transport, api_key="cg-key", tier="demo").sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(
+            transport.calls,
+            [("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", {"x-cg-demo-api-key": "cg-key"})],
+        )
+
+    def test_no_key_keeps_the_public_host(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        price, _ = self._spot(transport).sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(transport.calls, [(COINGECKO_SPOT, None)])
+        self.assertEqual(COINGECKO_SPOT, SPOT)
+
+    def test_unknown_tier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            self._spot(KeyedTransport(self.PRICE), api_key="cg-key", tier="free")
+
+    def test_spot_from_env_uses_the_configured_key_and_tier(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        with patch.dict(os.environ, {COINGECKO_KEY_ENV: "cg-key", COINGECKO_TIER_ENV: "demo"}):
+            spot = spot_from_env(transport, lambda: T0)
+        price, _ = spot.sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(
+            transport.calls,
+            [("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", {"x-cg-demo-api-key": "cg-key"})],
+        )
+
+    def test_spot_from_env_without_a_key_keeps_the_public_host(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        env = {name: "" for name in (COINGECKO_KEY_ENV, COINGECKO_TIER_ENV)}
+        with patch.dict(os.environ, env):
+            spot = spot_from_env(transport, lambda: T0)
+        price, _ = spot.sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(transport.calls, [(COINGECKO_SPOT, None)])
+
+    def test_spot_url_follows_the_tier_bases(self) -> None:
+        self.assertEqual(
+            coingecko_spot_url("pro"), "https://pro-api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd"
+        )
+        self.assertEqual(coingecko_spot_url("demo"), SPOT)
+

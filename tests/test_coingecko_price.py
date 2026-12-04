@@ -88,6 +88,13 @@ class CoinGeckoOnchainTests(unittest.TestCase):
         self.assertNotIn(KEY, str(caught.exception))
         self.assertIn("/onchain/simple/networks/eth/token_price/", transport.seen[0].url)
 
+    def test_surrounding_whitespace_in_the_key_never_reaches_the_header(self) -> None:
+        transport = Transport(200, payload({MINT: "0.1842"}))
+        client = CoinGeckoOnchainPrice("\n  " + KEY + "\n", transport=transport)
+        price = client.fetch_spot_price(chain="solana", mint=MINT)
+        self.assertEqual(price.price_usd, 0.1842)
+        self.assertEqual(transport.seen[0].headers["x-cg-pro-api-key"], KEY)
+
     def test_does_not_accept_a_blank_key(self) -> None:
         with self.assertRaises(ValueError):
             CoinGeckoOnchainPrice("  ")

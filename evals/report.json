@@ -1,0 +1,2483 @@
+{
+ "agents": [
+  {
+   "agent_id": "ag_replay_prediction",
+   "arms": [
+    {
+     "cases": 36,
+     "mean_excess_when_proceed": 33.20211747005307,
+     "name": "no_memory",
+     "skip_count": 0
+    },
+    {
+     "cases": 36,
+     "mean_excess_when_proceed": 33.20211747005307,
+     "name": "raw_notes",
+     "skip_count": 0
+    },
+    {
+     "cases": 36,
+     "mean_excess_when_proceed": 33.20211747005307,
+     "name": "rules_no_checkback",
+     "skip_count": 0
+    },
+    {
+     "cases": 36,
+     "mean_excess_when_proceed": 33.20211747005307,
+     "name": "prior",
+     "skip_count": 0
+    },
+    {
+     "cases": 36,
+     "mean_excess_when_proceed": 33.20211747005307,
+     "name": "shuffled",
+     "skip_count": 0
+    }
+   ],
+   "cases": 36,
+   "changes": [],
+   "delta": {
+    "ci_high": 0.0,
+    "ci_low": 0.0,
+    "delta": 0.0,
+    "metric": "paired mean weighted excess, % per case, skip counted as 0",
+    "reason": "paired per case over the whole set, 1000 block bootstrap resamples by decision day, 95%"
+   },
+   "settled": 36
+  },
+  {
+   "agent_id": "ag_replay_spot",
+   "arms": [
+    {
+     "cases": 506,
+     "mean_excess_when_proceed": 0.07889714981293465,
+     "name": "no_memory",
+     "skip_count": 0
+    },
+    {
+     "cases": 506,
+     "mean_excess_when_proceed": -0.16006665104842552,
+     "name": "raw_notes",
+     "skip_count": 353
+    },
+    {
+     "cases": 506,
+     "mean_excess_when_proceed": 0.07889714981293465,
+     "name": "rules_no_checkback",
+     "skip_count": 0
+    },
+    {
+     "cases": 506,
+     "mean_excess_when_proceed": -0.3257711117483534,
+     "name": "prior",
+     "skip_count": 393
+    },
+    {
+     "cases": 506,
+     "mean_excess_when_proceed": -0.16006665104842552,
+     "name": "shuffled",
+     "skip_count": 353
+    }
+   ],
+   "cases": 506,
+   "changes": [
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -2.028794252646554,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 29.949948889082325,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -3.1855178221137486,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 1.0447055539389725,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 0.0029054776868520094,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -2.197055252143003,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 0.5886139450809935,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -2.3374147452197205,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -10.8538980753221,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -2.5891579139473593,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 2.435853366394671,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 1.3602817814303094,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -3.1685946770684428,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 2.1865324973599574,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 0.455665794784303,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -3.2303904416739893,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -1.6621566339911478,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -5.065689089916039,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 7.632081058766448,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -2.234842445200491,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -0.7876288345478364,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -7.691164435563121,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -6.6490511150462375,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 0.6387641681385272,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -0.32387673761260816,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 5.323048965654414,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -1.4422079201208522,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 2.756765634723293,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -1.2574127594055873,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -1.5138244910031404,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 0.039657519328486046,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 26.283714546613222,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 3.7413104948353393,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -0.15252887068357923,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -1.9119918016030313,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -11.397049040567303,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": 5.705090292330657,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20260914",
+     "decided_at": "2026-09-14T00:00:00Z",
+     "excess_pct": -7.949205309077188,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20260928",
+     "decided_at": "2026-09-28T00:00:00Z",
+     "excess_pct": -2.5392709358106864,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 4.345721631289825,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -5.5440597614222025,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.8179129979853618,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.6686619891470538,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.5683173744886828,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -1.1535233997003158,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.6571558005373276,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -1.100359292359752,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 15.142653955181556,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -1.2339865904252587,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.863207896082613,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 4.840762699275563,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.40101928065706305,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -5.18622762598068,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.08036576036295018,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.22436189471310308,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -1.2541495971215149,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -1.9203725497548683,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 7.851243338166745,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.4696251269616242,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.4894953677790762,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 1.1048514506479672,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -6.4730433923937785,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.25189965372922063,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.8257355023189138,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 4.161987833566888,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.21374241783393638,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.7864961488998653,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 1.4908670077051704,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 1.526452464294239,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -1.643717761909235,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -30.796439849872772,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 3.0257970371774636,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -5.156725386724583,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.18584546369548594,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -6.524456291446003,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.35778721876843533,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": -0.09594379941326914,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261005",
+     "decided_at": "2026-10-05T00:00:00Z",
+     "excess_pct": 0.02347357234324754,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -4.135072499143484,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -4.774872764758121,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 0.7069166648052061,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -1.1294802934468944,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -0.06060994376802853,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -3.0909746046348614,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -23.851262345117195,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.591775864721673,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -6.782124575009942,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.864181917903476,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 1.667916141935204,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 3.464729690966689,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -3.90727557842333,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 0.28816192871316915,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -1.5852523231800522,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 0.5388672792788132,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -1.6725267335831377,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -4.697483320018267,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -1.541847972001781,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 0.1257733461859365,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.528052487667974,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.9037943881677846,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -5.765541551055381,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 0.07760600155651165,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.451251919134032,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 3.520576802085724,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -0.6016321148234374,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 2.2456357569821193,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -1.832078933509787,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.2669195887068296,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -0.851456090168317,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -23.160402842519666,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 4.587011015058069,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -2.411277051622993,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 1.7107785223344116,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -3.457712147722524,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": -10.080721128202196,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 0.7421360745319436,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261012",
+     "decided_at": "2026-10-12T00:00:00Z",
+     "excess_pct": 2.5892980861853196,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.8784282734379678,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 6.919073381277978,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.6320690183957386,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 1.4573530378648596,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.4031962299201577,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -3.941616621659615,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.1948362362568722,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 2.127525693292354,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.9338989139916712,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.385866246176833,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.513239915572925,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.37032339023538186,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -4.290831152066222,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.3330475671974267,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -2.687026111509142,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 2.6661264517797565,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -2.763259974472441,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 4.671678430331832,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.9405888985510613,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 1.314059571316319,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.1936397504325047,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.7853044546270609,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -2.1348570105029503,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.615623850665235,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 2.1963049605824416,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.2948071491783285,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.4423481805263757,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.3594867014536881,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.24355348971761315,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.056045683274630664,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 3.6356386708661823,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.652734875576899,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.7204269211320036,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -0.3609970870359489,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -1.0347529415618237,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -2.8338176352224442,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": -4.123485841450701,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261019",
+     "decided_at": "2026-10-19T00:00:00Z",
+     "excess_pct": 0.9665644435020676,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 2.466320186238855,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 2.6198884127795417,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.2769016130646396,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -0.6759838237605069,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -0.1739268650178749,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.5932613603987094,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.1065477583702776,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -3.1595373909748714,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -3.164522081692149,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.9756892405760735,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.5400634650470713,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.4547525645207252,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.7577659149716283,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.0424743512854961,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 3.812010574920037,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.28049002281555746,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -0.24250377745916785,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -1.585669199004655,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -0.687969893477596,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 4.44257368232781,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.46631814648654213,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.34849455458977524,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -4.545040935497832,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 3.5712264335635986,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 2.0460636957126215,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -2.1867946877031033,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 2.3215347769229098,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 2.9864279896042873,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 3.2669187381262486,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 1.0452728476649533,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.027471310605998833,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 3.91867286117378,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -1.7935281469879187,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -3.471959025842483,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -0.287256858860393,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -2.4218569453129097,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -7.752224410398298,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": 0.5157823906931669,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261026",
+     "decided_at": "2026-10-26T00:00:00Z",
+     "excess_pct": -2.3594206243834215,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 7.588174763701588,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -9.585554928969193,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 0.38771369371925246,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.8702895347955621,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.19163088423589203,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.8545135522966678,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 0.24219063592168855,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -2.356703568527845,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 3.0661758075395618,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.2518688586829385,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -2.8727230651620568,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -5.950385583617084,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.5298504441190923,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifjob_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -3.735277745076451,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.17723080760643928,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.78446516020687,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 3.5257655558528658,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 0.13717213364987257,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.2669225746904882,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.9581451161591445,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 0.8809047107570955,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.4529890152955307,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 7.007802495384038,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.3363374536658923,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -3.5555365707934534,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.5146348864079746,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 6.594666939008373,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.4544511138424947,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.5015270427378553,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.8012924979725637,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.2063847624349657,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.5095379301275376,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -1.6841197115227136,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 0.18915773179133177,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -5.85674763666124,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.2189194404660375,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -3.390630656356442,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -5.37692230917755,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": 1.4421442847091515,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261102",
+     "decided_at": "2026-11-02T00:00:00Z",
+     "excess_pct": -0.09697324178428701,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -5.618879820958478,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 58.996317231962514,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 1.1324241296532624,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -1.4138459027619785,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -0.114526904983144,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 3.603713143762981,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 2.591150681280449,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 0.8902856057343499,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -6.425272727691186,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 7.41309605086887,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 3.7950252578696615,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 1.964580260209532,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 1.2725839673484476,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifjob_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -11.466815657913335,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 10.874566923875701,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 5.179494193158953,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -1.9136629357799593,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 2.4620624421841697,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -0.38797777956130775,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -5.627715531553889,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 0.0868355900046047,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 2.2076694134807076,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 3.378095416434717,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 1.257413674525346,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -1.4722226640928833,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 0.9161622007792184,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -5.26634911454527,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 1.4597707954529664,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -2.575906606266302,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 1.0758397519788256,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 2.9557119185457,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -0.5965196184554143,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 36.07656544930783,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 0.44195160636150566,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -10.676724627792757,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 2.004662487537219,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 5.295618076057805,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 10.759606955299521,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": -3.2102167400066475,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261109",
+     "decided_at": "2026-11-09T00:00:00Z",
+     "excess_pct": 2.8753565530434444,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -1.568839500913552,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 16.13785111733922,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 0.18338739312425645,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 11.141870453384328,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.2542527561020358,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 0.20227044493864454,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 1.0687512257370204,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 0.7431895741009057,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 14.827802978709581,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 1.2782625412884503,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.00716031637755199,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.9065071539185294,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 2.42442659780786,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifjob_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 78.53345837725006,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -5.815625442398009,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -2.368182838198079,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.9450308340289864,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.17394906668709242,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -15.172896474113536,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 8.638230370789586,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 0.15916548476749526,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.6956368914556914,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 4.3712731842185395,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -6.770640774772958,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 1.3734134715442787,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 2.6584814780443127,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 0.9554837227985584,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.5389227407400856,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -2.3023908835387696,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.47945826689607873,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.6377552254757419,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 0.06340815989439985,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -6.639098566963674,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 1.2451432106967637,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -7.820599041681553,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -0.26983602096176873,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 2.990486425445063,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -6.380688806729316,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": -29.46399095497528,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261116",
+     "decided_at": "2026-11-16T00:00:00Z",
+     "excess_pct": 3.4590284250292513,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -0.946271743513138,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -12.892530319613957,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.2564470311968228,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.1032657315036063,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_big_dog_fink_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -0.4092612128134048,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 3.4977524653598238,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -2.427638956170589,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.8136984912043184,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -5.318895083218951,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.9175808769303495,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -2.585407458867536,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.8457133594920545,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 2.1534341359017075,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifjob_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 11.432999761587913,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 3.1863113509773777,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 3.4737216746887665,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -2.2563331240154243,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -1.142208692146935,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -1.6231552241157852,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 28.229006033643763,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 6.963629552468543,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -0.005876036274756968,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -3.910825370129266,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -3.3361517556050604,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -2.241883727334902,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -0.25822460668777203,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -4.251540823215856,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 4.975463067506017,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -0.9696580439660661,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 3.692295262721819,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 1.7164053625892468,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.5122199068954292,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 3.2903649135570125,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 3.0003306025954934,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -8.546963757524692,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 0.3410868805871068,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -11.073787834603092,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -7.971682208256631,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": -4.899632070478061,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261123",
+     "decided_at": "2026-11-23T00:00:00Z",
+     "excess_pct": 2.305779623084767,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_act_i_the_ai_prophecy_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -28.051765957290748,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_anonymous_cat_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 17.87289107653924,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_baby_doge_coin_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.7456565142166012,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_bertram_the_pomeranian_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 2.064872585217719,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_bonk_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 2.7241030207753836,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_book_of_meme_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 4.680646222958377,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_cat_in_a_dogs_world_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 2.163395554984267,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_catwifhat_2_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 6.392837220660171,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_chill_guy_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -1.5709315070784522,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_comedian_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -1.752152627374466,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_dog_go_to_the_moon_rune_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.408380017190513,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifcoin_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 1.0179725746081254,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_dogwifjob_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -7.746196478713474,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartboy_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -2.9034502810665015,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_fartcoin_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 5.863205530971785,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_gigachad_2_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -1.3417287180477728,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_goatseus_maximus_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -2.425012628797691,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_haroldonsol_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.6439403731457696,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_jobcoin_2_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -3.8497716080098208,
+     "outcome": "loss"
+    },
+    {
+     "case_id": "case_replay_spot_melania_meme_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 3.0662018057737477,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moo_deng_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 0.6980095940100055,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_moonbirds_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 2.8835598965319464,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_neet_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 11.316890605201769,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_official_trump_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 3.389794725774882,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_peanut_the_squirrel_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 2.147211370111918,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pepecoin_2_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -2.03104244354263,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_pippin_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -2.2104939424268295,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_ponke_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -2.49677790441439,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_popcat_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.01121818804367658,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_pudgy_penguins_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 0.752439745887552,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_slerf_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.03715812792197681,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_super_inu_2_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 8.131567856341087,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_tdccp_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.5635244782518476,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_the_black_bull_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 8.362439180368236,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_theros_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -0.14658387972020925,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_troll_2_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 3.055551842531874,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_useless_3_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 13.581141897907415,
+     "outcome": "win"
+    },
+    {
+     "case_id": "case_replay_spot_vine_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": -1.5361361115196521,
+     "outcome": "flat"
+    },
+    {
+     "case_id": "case_replay_spot_zerebro_20261130",
+     "decided_at": "2026-11-30T00:00:00Z",
+     "excess_pct": 1.5753807198174625,
+     "outcome": "win"
+    }
+   ],
+   "delta": {
+    "ci_high": 0.52960873663347,
+    "ci_low": -0.8209383841866482,
+    "delta": -0.15164840599389104,
+    "metric": "paired mean weighted excess, % per case, skip counted as 0",
+    "reason": "paired per case over the whole set, 1000 block bootstrap resamples by decision day, 95%"
+   },
+   "settled": 506
+  }
+ ],
+ "as_of": "2026-12-04T10:21:12.878183Z",
+ "attribution": "Data by Coingecko API",
+ "audit": {
+  "cases_audited": 542,
+  "cutoffs_checked": 544,
+  "leak_passed": true,
+  "leak_violations": [],
+  "passed": true,
+  "violations": []
+ },
+ "built_at": "2026-12-04T10:21:01.788270Z",
+ "cases": 542,
+ "decision_sources": 1048,
+ "name": "Prior replay set, 542 cases, Sep to Nov 2026",
+ "notes": [
+  "spot 506 cases on the 13-week Monday grid, 40 memecoins chosen by market cap at build time: the panel is a survivor frame, so tokens that died before it was drawn are absent",
+  "prediction 36 cases, each decided 24h before a resolved Jupiter Predict crypto market closed",
+  "execution is paper: every case records status not_sent, a quote price, and no fill",
+  "no on-chain facts: mint and freeze authority and pool liquidity are not in this set, because no Solana RPC was reachable, so the checklist's hard declines never fire on a replay case",
+  "every decision fact is read at or before decided_at, every outcome from a document published after it",
+  "spot prices, market caps and volumes come from the CoinGecko API, prediction markets and their resolutions from Jupiter Predict's public API. Data by Coingecko API",
+  "opened_after_cutoff: 1",
+  "thin_price_history: 140",
+  "pages: 16",
+  "no_hourly_window: 14",
+  "readings: 43 of 506 spot cases carry fewer than 4 readings, because the series holds no point inside the 2:00:00 read tolerance (6h: 3, 7d: 40)"
+ ],
+ "outcome_sources": 542,
+ "seed": 0,
+ "settled": 542
+}

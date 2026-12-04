@@ -1,8 +1,9 @@
 """The worker: settle and distill on a cadence, and leave a heartbeat the API can read.
 
 Two jobs, both from spec section 5: read the check-backs that are due (`run_due`)
-and run the consolidation gate over what settled (`distill`). The cadence is a
-15-minute poll, not a model wake every minute, so the worker is a plain loop.
+and run the consolidation gate over what settled, writing the rule versions it
+accepted (`distill`). The cadence is a 15-minute poll, not a model wake every
+minute, so the worker is a plain loop.
 
 Every pass writes one heartbeat row. A field the pass did not measure keeps the
 last value it did measure, and a store that has never been ticked reads null.
@@ -23,7 +24,6 @@ from typing import Any
 from prior.core.errors import PriorError
 from prior.core.models import Heartbeat
 from prior.core.time import as_utc, format_utc
-from prior.services.consolidate import consolidate
 from prior.services.runner import RunResult, run_due
 from prior.store.sqlite import Store
 
@@ -205,10 +205,11 @@ def demo_live_stage(*, db_path: str | Path, transport: str = "in-process") -> Ch
 
 
 def distill_stage() -> DistillStage:
-    """Propose rule versions from what settled. A proposal is written by promotion, not here."""
+    """Screen the consolidation gate, then write the rule versions it accepted."""
 
     def stage(store: Store, now: datetime, agent_id: str) -> Any:
-        return consolidate(store, now=now, agent_id=agent_id)
+        distill = _demo("scripts.demo.distill").distill
+        return distill(store.path, now=now, agent_id=agent_id, write=True)
 
     return stage
 

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from prior.api.routes.common import Context
 from prior.api.routes.health import get_health
@@ -23,6 +25,7 @@ from prior.services.worker import (
 )
 from prior.store.sqlite import Store
 from tests.prior_factory import AGENT, case, utc
+from tests.test_demo_distill import BOOK_SIZE, CUTOFF, _losses, _record
 
 T0 = utc(2026, 12, 4, 9, 0, 0)
 
@@ -111,11 +114,39 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(outcome.distilled, (AGENT,))
         self.assertEqual(distiller.calls, [(T0, AGENT)])
 
-    def test_the_real_distill_stage_proposes_and_writes_no_rule(self) -> None:
+    def test_the_real_distill_stage_writes_what_the_gate_accepts_and_a_repeat_writes_nothing(self) -> None:
+        """A 48-loss book clears its holdout: the pass promotes one rule, the next pass adds none."""
+
+        _record(self.store, _losses(BOOK_SIZE))
+        first = run_once(self.store, now=CUTOFF, stages=Stages(distill=distill_stage()))
+        self.assertEqual(first.distilled, (AGENT,))
+        self.assertEqual(first.heartbeat.last_distill_at, CUTOFF)
+        written = self.store.rule_versions(CUTOFF)
+        self.assertEqual([rule.agent_id for rule in written], [AGENT])
+
+        later = CUTOFF + timedelta(hours=6)
+        second = run_once(self.store, now=later, stages=Stages(distill=distill_stage()))
+        self.assertEqual(second.distilled, (AGENT,))
+        self.assertEqual(self.store.rule_versions(later), written)
+        self.assertEqual(second.heartbeat.last_distill_at, later)
+
+    def test_the_real_distill_stage_refuses_where_the_checkout_scripts_cannot_be_imported(self) -> None:
+        """A wheel install has no scripts/: the pass names the module instead of measuring nothing."""
+
         self.store.record_case(case("case_a", T0 - timedelta(hours=1)))
         before = self.store.rule_versions(T0)
-        result = run_once(self.store, now=T0, stages=Stages(distill=distill_stage()))
-        self.assertEqual(result.distilled, (AGENT,))
+        real_import = importlib.import_module
+
+        def refuse_scripts(name: str, *rest: object) -> object:
+            if name == "scripts.demo.distill":
+                raise ImportError(f"No module named {name!r}")
+            return real_import(name, *rest)
+
+        with patch("prior.services.worker.importlib.import_module", refuse_scripts):
+            with self.assertRaises(PriorError) as caught:
+                run_once(self.store, now=T0, stages=Stages(distill=distill_stage()))
+        self.assertIn("scripts.demo.distill", str(caught.exception))
+        self.assertIsNone(self.store.heartbeat())
         self.assertEqual(self.store.rule_versions(T0), before)
 
     def test_the_loop_distills_on_its_own_slower_clock(self) -> None:

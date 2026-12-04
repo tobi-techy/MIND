@@ -388,6 +388,8 @@ class Gate:
             rejected.append("undoing")
         p_value = None if candidate.undoings < 1 or not fired else _binomial_tail(candidate.undoings, len(fired))
         if candidate.family:
+            if not self.holdout:
+                rejected.append("no_holdout")
             if found.mean_edge is None or found.mean_edge >= 0 or found.crosses_zero:
                 rejected.append("interval")
             if self.holdout and found.n_effective < self.min_effective:

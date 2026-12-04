@@ -206,6 +206,18 @@ class GateTest(unittest.TestCase):
         self.assertIn("holdout_coverage", screen.rejected)
         self.assertEqual(gate.accepted(), ())
 
+    def test_a_candidate_with_no_holdout_at_all_cannot_be_promoted(self) -> None:
+        repeats = [_case(f"case_repeat_{index}", excess=-30, known_day=index) for index in range(10)]
+        twins = [_case(f"case_twin_{index}", slot=1, excess=-30, known_day=10 + index) for index in range(10)]
+        cases = [*repeats, *twins]
+        gate = Gate(cases, now=WHEN)
+        self.assertEqual(gate.holdout, ())
+        gate.consider(CONDITION, text=TEXT, evidence=tuple(cases), handle="R-probe", fired=cases)
+        screen = gate.screened()[0]
+        self.assertAlmostEqual(screen.stats.n_effective, 2.0)
+        self.assertIn("no_holdout", screen.rejected)
+        self.assertEqual(gate.accepted(), ())
+
     def test_fewer_than_fifteen_effective_samples_is_rejected(self) -> None:
         cases, _ = _history(20, 40)
         narrow = [_case(f"case_narrow_{index}") for index in range(6)]

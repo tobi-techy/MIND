@@ -143,21 +143,28 @@ class _StoreMixin:
 
 
 class ProposalTests(_StoreMixin, unittest.TestCase):
-    def test_eight_shared_losses_propose_one_version_stamped_at_the_run_time(self) -> None:
+    def test_eight_shared_losses_are_one_situation_and_the_run_stamps_its_reading(self) -> None:
+        """One repeated situation is one sample, so the gate refuses it.
+
+        Eight losses on identical facts are one cluster, so the split has zero
+        held-out situations and the gate refuses: the run reads the history,
+        builds the candidate, and stamps both with its own clock, and writes no
+        version.
+        """
+
         store = self._store()
         _record(store, _losses(MIN_EVIDENCE))
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(result.known_at, LATER)
-        self.assertEqual(len(result.proposed), 1)
-        proposed = result.proposed[0]
-        self.assertEqual(proposed.status, "proposed")
-        self.assertEqual(proposed.handle, "R-evidence")
-        self.assertEqual(proposed.condition, {"all": [{"fact": FACT, "op": ">=", "value": 70}]})
-        self.assertEqual(proposed.valid_from, LATER)
-        self.assertEqual(proposed.known_at, LATER)
-        self.assertEqual(proposed.text, DRAFT_TEXT)
-        self.assertEqual(proposed.evidence, tuple(item.id for item in result.considered))
-        self.assertEqual(proposed.inputs, proposed.evidence)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(len(result.screened), 1)
+        screen = result.screened[0]
+        self.assertEqual(screen.rejected, ("no_holdout",))
+        self.assertEqual(screen.handle, "R-evidence")
+        self.assertEqual(screen.condition, {"all": [{"fact": FACT, "op": ">=", "value": 70}]})
+        self.assertEqual(screen.text, DRAFT_TEXT)
+        self.assertEqual(screen.evidence, result.considered)
+        self.assertEqual(store.rule_versions(LATER), ())
 
     def test_only_settled_cases_known_by_the_run_are_considered(self) -> None:
         store = self._store()
@@ -266,10 +273,11 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         current = _skip_rule(store, "rv_current", "R-current", 40)
         _record(store, _losses(MIN_EVIDENCE))
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
-        self.assertEqual(len(result.proposed), 1)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.screened[0].rejected, ("no_holdout",))
         stored = {version.id: version for version in store.rule_versions(LATER)}
+        self.assertEqual(set(stored), {current.id})
         self.assertEqual(stored[current.id].status, "current")
-        self.assertEqual(stored[result.proposed[0].id].status, "proposed")
 
     def test_the_injected_draft_sees_only_the_considered_cases(self) -> None:
         store = self._store()
@@ -282,8 +290,9 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
 
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][0], result.proposed[0].condition)
+        self.assertEqual(seen[0][0], result.screened[0].condition)
         self.assertEqual(seen[0][1], tuple(item.id for item in result.considered))
+        self.assertEqual(result.proposed, ())
 
     def test_the_supplied_cases_are_not_mutated(self) -> None:
         store = self._store()

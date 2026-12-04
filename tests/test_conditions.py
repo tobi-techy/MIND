@@ -18,6 +18,7 @@ from pathlib import Path
 from prior.core.conditions import matches
 from prior.core.models import Attribution
 from prior.services.consolidate import MIN_EVIDENCE, consolidate, promotable
+from prior.services.gate_stats import split
 from prior.store.sqlite import Store
 from tests.prior_factory import AGENT, case, outcome, utc
 
@@ -158,6 +159,20 @@ class InductionTests(unittest.TestCase):
     def _win(self, case_id: str, index: int, *, facts=None):
         return self._pair(case_id, index, action="buy", label="win", pnl_usd=10.0, excess=5.0, facts=facts)
 
+    _LIQUIDITY = (20000, 30000, 40000, 50000, 60000, 70000, 80000, 90000)
+    _SOL = (100, 200, 300, 400, 500, 600, 700, 800, 900)
+
+    def _spread(self, index: int) -> dict:
+        return {
+            "top10_holders_pct": 60 + 5 * (index % 7),
+            "liquidity_usd": self._LIQUIDITY[index % len(self._LIQUIDITY)],
+            "sol_price_usd": self._SOL[(index // len(self._LIQUIDITY)) % len(self._SOL)],
+            "price_usd": 1,
+        }
+
+    def _below(self, index: int) -> dict:
+        return {"top10_holders_pct": 20, "liquidity_usd": 10000, "sol_price_usd": self._SOL[index], "price_usd": 1}
+
     def _record(self, store: Store, pairs) -> None:
         for item, settled in pairs:
             store.record_case(item)
@@ -173,9 +188,21 @@ class InductionTests(unittest.TestCase):
         self.assertEqual(len(result.considered), MIN_EVIDENCE - 1)
 
     def test_a_numeric_cluster_proposes_on_its_numeric_fact(self) -> None:
+        """Forty independent situations over a holdout the gate can lean on.
+
+        Each loss carries its own banded liquidity and SOL price, so the fired
+        cluster is forty situations rather than one repeated setup, and each
+        win sits below the liquidity floor the losses share, so the fired set
+        is the losses alone. The id-hash holdout carries thirteen of those
+        situations, above the ten a holdout needs, and the proposal is the
+        threshold the evidence shares.
+        """
+
+        pairs = [self._loss(f"loss_{index}", index, facts=self._spread(index)) for index in range(40)]
+        pairs += [self._win(f"win_{index}", 40 + index, facts=self._below(index)) for index in range(8)]
         store = Store(self.path)
         self.addCleanup(store.close)
-        self._record(store, [self._loss(f"case_{index}", index) for index in range(MIN_EVIDENCE)])
+        self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(result.proposed), 1)
         version = result.proposed[0]
@@ -185,7 +212,11 @@ class InductionTests(unittest.TestCase):
         self.assertEqual(version.handle, "R-evidence")
         self.assertEqual(version.condition, {"all": [{"fact": "liquidity_usd", "op": ">=", "value": 20000}]})
         self.assertIn("liquidity_usd", version.text)
-        self.assertEqual(len(version.evidence), MIN_EVIDENCE)
+        train, _ = split(result.considered)
+        self.assertEqual(
+            set(version.evidence),
+            {item.id for item in train if item.outcome.attribution.decision_return_pct < 0},
+        )
         self.assertEqual([item.status for item in store.rule_versions(LATER)], ["proposed"])
 
     def test_a_skip_case_never_counts_as_r_evidence(self) -> None:
@@ -199,6 +230,14 @@ class InductionTests(unittest.TestCase):
         self.assertEqual(len(result.considered), MIN_EVIDENCE)
 
     def test_a_skipped_case_does_not_pad_the_matched_denominator(self) -> None:
+        """Forty-eight considered cases, an empty holdout, and eight real losses.
+
+        The forty skips carry no outcome to hold out on and answer the same
+        facts, so the split leaves zero situations to test and the gate refuses
+        even though forty non-skip cases look like plenty. The fired count stays
+        at the eight losses that actually matched.
+        """
+
         pairs = [self._loss(f"under_{index}", index) for index in range(MIN_EVIDENCE)]
         pairs += [
             self._skip(f"skip_{index}", MIN_EVIDENCE + index, benchmark_return_pct=-1.0)
@@ -210,8 +249,9 @@ class InductionTests(unittest.TestCase):
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(result.considered), 6 * MIN_EVIDENCE)
         self.assertEqual(result.candidates_tried, 1)
-        self.assertEqual(len(result.proposed), 1)
-        self.assertEqual(len(result.proposed[0].evidence), MIN_EVIDENCE)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.screened[0].rejected, ("no_holdout",))
+        self.assertEqual(result.screened[0].stats.fired, MIN_EVIDENCE)
 
     def test_skipped_runner_misses_do_not_carry_the_gate(self) -> None:
         pairs = [self._loss(f"under_{index}", index) for index in range(MIN_EVIDENCE)]

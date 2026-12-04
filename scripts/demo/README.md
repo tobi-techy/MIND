@@ -54,6 +54,68 @@ and both arms decide identically, so the delta reads `0`, not a win. A live stor
 with settled pairs and no rule versions is the harness working and the memory
 still empty.
 
+`scripts/demo/distill.py` is the step that fills it, and only the gate fills it.
+It runs `prior.services.consolidate.consolidate` over the store's own settled
+cases at a cutoff, always on a copy, and keeps only what the gate returns as
+accepted; each rule's evidence is the case ids the gate screened, so a reader can
+replay it. A screen writes nothing, `--write` records the gate's returns into the
+target, and a proposal whose evidence cites a case the gate did not screen is
+refused and writes nothing. A store the step cannot read or a gate that raises is
+reported as an `error` line and exits 1, never as an empty screen that passed. On
+this store it screens the prediction arm's 8 settled cases and proposes none,
+because `attribute()` computes excess on the same position at the same price, so
+a lost bet returns the benchmark return on both sides and the gate never sees a
+loss (MIM-109). A zero proposal is that, not the step failing.
+
+## The Prior arm's transport
+
+`--transport` picks how the Prior arm's recall and record reach Prior. The
+`no_memory` baseline stays in-process either way: it is the same decision function
+with an empty memory set, not a second service.
+
+- `in-process` (default) calls `prior.recall` and `record_case` in the tick's own
+  process, so the Prior case carries the arm label and a `case_with_<hash>` id.
+- `mcp` calls the hosted endpoint at `POST /mcp` with one `pr_` key per agent:
+  `prior_recall` for the hint, `prior_check` to record the decision with that
+  recall attached, and `prior_list_cases` first, so a market the endpoint already
+  holds is skipped instead of written twice. The URL comes from `PRIOR_MCP_URL` or
+  `--mcp-url`, the keys from `PRIOR_MCP_KEY_AG_PREDICTION` and
+  `PRIOR_MCP_KEY_AG_MEMECOIN`.
+
+```bash
+PRIOR_MCP_URL=https://prior.example/mcp \
+PRIOR_MCP_KEY_AG_PREDICTION=pr_live_... \
+PRIOR_MCP_KEY_AG_MEMECOIN=pr_live_... \
+  python -m scripts.demo.loop --transport mcp --json
+```
+
+Every call names the agent it is made for, and the endpoint refuses a key that
+belongs to another agent (`forbidden_scope` on `agent_id`) before it would adopt
+it, so a key swapped between `PRIOR_MCP_KEY_AG_PREDICTION` and
+`PRIOR_MCP_KEY_AG_MEMECOIN` is an error line, not a case filed under the wrong
+agent. A call the key's scopes do not cover is refused the same way
+(`prior_recall` needs `recall`, `prior_check` needs `recall` and `record`,
+`prior_list_cases` needs `read`). Keys are read from the environment only and
+never printed.
+
+The endpoint writes its own Case. It carries the recall lineage and its own trace
+but a generated `case_<uuid>` id and `arm: None`, because the arm is the demo's
+label and the endpoint does not know it; the baseline keeps
+`case_without_<hash>` and `arm: "no_memory"`. The pair still skips as a pair: a
+second tick finds one of the two ids and writes neither.
+
+A refused call is a tick `error` line with the endpoint's own error type, whether
+the endpoint reports it in a tool result under HTTP 200 or beside a 429, and no
+case is written for that subject. A key missing for an agent reports
+`invalid_request` naming the variable to set. Neither falls back to a local write
+nor invents a decision.
+
+The endpoint has no check-back runner and no tool that settles a case, so under
+`mcp` the tick's `ran`, `settled`, `failed` and `skipped` counts describe the local
+baseline only. The tick says so: `checkbacks_scope` reads `both_arms` for
+`in-process` and `baseline_only` for `mcp`, in `--json` output and on the line.
+Hosted cases are settled by the service that owns that store.
+
 ## The spot arm's price source
 
 The memecoin spot arm prices its token through CoinGecko onchain by mint, which

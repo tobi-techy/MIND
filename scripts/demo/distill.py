@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
+import sqlite3
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -58,11 +58,12 @@ class Distillation:
     candidates_tried: int
     proposals: tuple[Proposal, ...]
     conflicts: tuple[str, ...]
+    errors: tuple[str, ...]
     violations: tuple[str, ...]
 
     @property
     def passed(self) -> bool:
-        return not self.violations
+        return not self.violations and not self.errors
 
     @property
     def written(self) -> tuple[RuleVersion, ...]:
@@ -80,21 +81,14 @@ def distill(
     clock = as_utc(now)
     source = Path(path)
     with tempfile.TemporaryDirectory(prefix="prior-demo-distill-") as tmp:
-        store = Store(str(_copy(source, Path(tmp) / "screen.db")))
+        try:
+            store = Store(str(_copy(source, Path(tmp) / "screen.db")))
+        except PriorError as exc:
+            return _refused(source, agent_id, clock, write, exc)
         try:
             result = consolidate(store, now=clock, agent_id=agent_id)
         except PriorError as exc:
-            return Distillation(
-                path=str(source),
-                agent_id=agent_id,
-                cutoff=clock,
-                mode="write" if write else "screen",
-                screens=(),
-                candidates_tried=0,
-                proposals=(),
-                conflicts=(f"{exc.type}: {exc}",),
-                violations=(),
-            )
+            return _refused(source, agent_id, clock, write, exc)
         finally:
             store.close()
         screens = tuple(_screen(case) for case in result.considered)
@@ -137,6 +131,7 @@ def distill(
         candidates_tried=result.candidates_tried,
         proposals=tuple(proposals),
         conflicts=(),
+        errors=(),
         violations=tuple(violations),
     )
 
@@ -157,7 +152,9 @@ def render(distillation: Distillation, attribution: str = ATTRIBUTION) -> str:
     lines.append(f"considered\t{len(distillation.screens)}")
     lines.append(f"candidates_tried\t{distillation.candidates_tried}")
     lines.append(f"proposed\t{len(distillation.proposals)}")
+    lines.append(f"passed\t{_flag(distillation.passed)}")
     lines.extend(f"conflict\t{item}" for item in distillation.conflicts)
+    lines.extend(f"error\t{item}" for item in distillation.errors)
     lines.extend(f"violation\t{item}" for item in distillation.violations)
     for proposal in distillation.proposals:
         version = proposal.version
@@ -182,7 +179,9 @@ def as_dict(distillation: Distillation, attribution: str = ATTRIBUTION) -> dict[
         "considered": len(distillation.screens),
         "candidates_tried": distillation.candidates_tried,
         "proposed": len(distillation.proposals),
+        "passed": distillation.passed,
         "conflicts": list(distillation.conflicts),
+        "errors": list(distillation.errors),
         "violations": list(distillation.violations),
         "rules": [
             {
@@ -202,13 +201,37 @@ def as_dict(distillation: Distillation, attribution: str = ATTRIBUTION) -> dict[
     }
 
 
+def _refused(
+    source: Path, agent_id: str, clock: datetime, write: bool, exc: PriorError
+) -> Distillation:
+    """A gate that raised leaves no screen: the run reports it and does not pass."""
+    detail = f"{exc.type}: {exc}"
+    duplicate = exc.type == "conflict"
+    return Distillation(
+        path=str(source),
+        agent_id=agent_id,
+        cutoff=clock,
+        mode="write" if write else "screen",
+        screens=(),
+        candidates_tried=0,
+        proposals=(),
+        conflicts=(detail,) if duplicate else (),
+        errors=() if duplicate else (detail,),
+        violations=(),
+    )
+
+
 def _copy(source: Path, destination: Path) -> Path:
-    """Copy the store and its write-ahead sidecars, so a screen reads what a tick wrote."""
-    shutil.copyfile(source, destination)
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{source}{suffix}")
-        if sidecar.exists():
-            shutil.copyfile(sidecar, Path(f"{destination}{suffix}"))
+    """Snapshot the store under its own locking, WAL included, so a screen reads what a tick wrote."""
+    if not source.is_file():
+        raise PriorError("not_found", f"no store at {source}", field="path")
+    reader = sqlite3.connect(f"{source.as_uri()}?mode=rw", uri=True)
+    writer = sqlite3.connect(str(destination))
+    try:
+        reader.backup(writer)
+    finally:
+        writer.close()
+        reader.close()
     return destination
 
 

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import io
+import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from prior.core.errors import PriorError
 from prior.core.models import Attribution, Outcome, RuleEffect, RuleVersion
 from prior.services.consolidate import MIN_EVIDENCE, ConsolidationResult
 from prior.store.sqlite import Store
-from scripts.demo.distill import as_dict, distill, render
+from scripts.demo.distill import as_dict, distill, main, render
 from tests.prior_factory import AGENT, case, utc
 
 WHEN = utc(2026, 11, 1, 12, 0, 0)
@@ -104,6 +108,60 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(result.screens, ())
         self.assertEqual(result.proposals, ())
         self.assertEqual(result.candidates_tried, 0)
+
+
+class FailureTests(unittest.TestCase):
+    def test_a_store_that_is_not_there_is_an_error_and_creates_nothing(self) -> None:
+        directory = tempfile.TemporaryDirectory(prefix="prior-demo-distill-")
+        self.addCleanup(directory.cleanup)
+        missing = Path(directory.name) / "absent.db"
+        result = distill(missing, now=CUTOFF, agent_id=AGENT)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.screens, ())
+        self.assertEqual(result.proposals, ())
+        (error,) = result.errors
+        self.assertIn("not_found", error)
+        self.assertIn(str(missing), error)
+        self.assertIn(f"error\t{error}", render(result))
+        self.assertFalse(missing.exists())
+
+    def test_a_gate_that_raises_is_not_a_pass_and_exits_non_zero(self) -> None:
+        store = _store(self)
+        _record(store, _losses(MIN_EVIDENCE))
+        printed = io.StringIO()
+        with patch(
+            "scripts.demo.distill.consolidate",
+            side_effect=PriorError("store_unreadable", "the store will not open"),
+        ):
+            result = distill(store.path, now=CUTOFF, agent_id=AGENT)
+            with redirect_stdout(printed):
+                code = main(["--db", store.path, "--agent", AGENT, "--cutoff", CUTOFF.isoformat()])
+        self.assertFalse(result.passed)
+        self.assertIn("passed\tfalse", printed.getvalue())
+        self.assertIn("error\tstore_unreadable: the store will not open", printed.getvalue())
+        self.assertEqual(result.errors, ("store_unreadable: the store will not open",))
+        self.assertEqual(result.conflicts, ())
+        self.assertEqual(code, 1)
+        self.assertEqual([rule.id for rule in store.rule_versions(CUTOFF)], [])
+
+    def test_a_store_with_a_wal_screens_the_cases_it_holds(self) -> None:
+        store = _store(self)
+        keeper = sqlite3.connect(store.path)
+        self.addCleanup(keeper.close)
+        keeper.execute("PRAGMA journal_mode = WAL")
+        keeper.commit()
+        _record(store, _losses(MIN_EVIDENCE))
+        self.assertGreater(Path(f"{store.path}-wal").stat().st_size, 0)
+
+        result = distill(store.path, now=CUTOFF, agent_id=AGENT)
+
+        self.assertTrue(result.passed)
+        self.assertEqual(
+            [screen.case_id for screen in result.screens],
+            [f"case_loss_{index}" for index in range(MIN_EVIDENCE)],
+        )
+        (accepted,) = result.proposals
+        self.assertEqual(accepted.version.status, "proposed")
 
 
 class ProposalTests(unittest.TestCase):

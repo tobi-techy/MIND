@@ -121,7 +121,7 @@ def consolidate(
         if loosened is None or not promotable(loosened, clock):
             continue
         fired_set = tuple(case for case in fired_by(rule, considered) if case.action == "skip")
-        evidence = tuple(case for case in fired_set if _label(case) == "runner_missed")
+        evidence = tuple(case for case in fired_set if _would_have_won(case))
         if not evidence:
             continue
         gate.consider(
@@ -221,17 +221,46 @@ def _handle(condition: dict[str, Any]) -> str:
     return f"R-{slug}"
 
 
+def _would_have_won(case: Case) -> bool:
+    """True when the trade a rule refused would have beaten the benchmark.
+
+    A skip is scored as holding nothing, so its excess is the negative of the
+    benchmark's own return: a negative excess is a trade that would have won.
+    The label said the same thing only at its 2x and half-entry thresholds, which
+    a refusal between them never reached.
+    """
+
+    excess = _excess(case)
+    return excess is not None and excess < 0
+
+
+def _refused_by(rule: RuleVersion, case: Case) -> bool:
+    """True when this rule is the refuser the skip recorded, or the one it matched.
+
+    A store written before the blame was kept carries no refuser, so the retrieval
+    log is the fallback: the same match test the recall made at decision time.
+    """
+
+    attribution = getattr(case.outcome, "attribution", None)
+    refused_by = getattr(attribution, "refused_by", None) if attribution is not None else None
+    if refused_by is not None:
+        return refused_by in {f"rule:{rule.handle}", f"rule:{rule.id}"}
+    return case.recalled is not None and any(
+        item.id == rule.id and item.matched for item in case.recalled.retrieved
+    )
+
+
 def _too_cautious(rule: RuleVersion, cases: tuple[Case, ...], clock: datetime) -> dict[str, Any] | None:
     missed = saved = 0
     for case in cases:
-        if case.action != "skip" or case.recalled is None:
-            continue
-        if not any(item.id == rule.id and item.matched for item in case.recalled.retrieved):
+        if case.action != "skip" or not _refused_by(rule, case):
             continue
         excess = _excess(case)
-        if _label(case) == "runner_missed":
+        if excess is None:
+            continue
+        if excess < 0:
             missed += 1
-        elif _label(case) == "dump_avoided" and excess is not None and excess <= 0:
+        else:
             saved += 1
     if missed <= saved:
         return None

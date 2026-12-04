@@ -7,7 +7,7 @@ from datetime import datetime
 from prior.core.models import Case, CheckBack, CheckBackReading, Outcome
 from prior.core.time import as_utc
 from prior.services.benchmark import attribute
-from prior.services.checkback import PRIMARY_HORIZON
+from prior.services.checkback import PRIMARY_HORIZON, Refusal
 
 _DUMP = 0.50
 _RUNNER = 2.0
@@ -23,6 +23,7 @@ def settle_from_readings(
     readings: tuple[CheckBackReading, ...],
     *,
     previous: Outcome | None,
+    refusal: Refusal | None = None,
 ) -> Outcome | None:
     usable = [row for row in readings if row.status == "settled" and row.case_id == case.id]
     if not usable:
@@ -37,6 +38,11 @@ def settle_from_readings(
         if row.horizon in {"1h", "6h", "24h", "7d"} and row.price_usd is not None
     }
     known_at = max(as_utc(row.known_at) for row in usable)
+    blame = {
+        "refused_by": refusal.refused_by if refusal is not None else None,
+        "refusal_evidence": refusal.evidence if refusal is not None else (),
+        "screen_margins": refusal.screen if refusal is not None else {},
+    }
     version = 1 if previous is None else previous.version + 1
     inputs = tuple(row.id for row in usable)
     if primary is None:
@@ -58,6 +64,7 @@ def settle_from_readings(
                 resolution=None,
                 path=path,
                 outcome_known=False,
+                **blame,
             ),
             inputs=inputs,
             synthetic=case.synthetic,
@@ -98,6 +105,7 @@ def settle_from_readings(
             sol_exit=primary.sol_price_usd,
             resolution=primary.resolution,
             path=path,
+            **blame,
         ),
         inputs=inputs,
         synthetic=case.synthetic,

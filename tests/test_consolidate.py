@@ -425,9 +425,11 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
         label: str,
         start: int = 10,
         excess: float | None,
+        name: str | None = None,
     ) -> None:
+        stem = name or label
         for index in range(count):
-            case_id = f"case_{label}_{index}"
+            case_id = f"case_{stem}_{index}"
             when = WHEN + timedelta(days=start + index)
             _record(
                 store,
@@ -462,11 +464,12 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
         self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
-        self._recalled_skip(store, rule.id, 5, label="dump_avoided", start=20, excess=0.9)
+        self._recalled_skip(store, rule.id, 5, label="flat", start=20, excess=-0.9)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
         self.assertEqual(len(loosened), 1)
-        self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
+        self.assertEqual(len(loosened[0].evidence), 10)
+        self.assertIn("case_flat_0", loosened[0].evidence)
 
     def test_a_dump_avoided_case_with_no_excess_is_neither_saved_nor_missed(self) -> None:
         store = self._store()
@@ -479,22 +482,22 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
         self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
         self.assertNotIn("case_dump_avoided_0", loosened[0].evidence)
 
-    def test_a_runner_missed_case_with_no_excess_still_counts_as_a_full_miss(self) -> None:
+    def test_a_skip_with_no_excess_is_counted_neither_way(self) -> None:
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
-        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=None)
-        self._recalled_skip(store, rule.id, 3, label="dump_avoided", start=20, excess=-1.0)
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=None, name="unsettled")
+        self._recalled_skip(store, rule.id, 3, label="flat", start=20, excess=-1.0)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
         self.assertEqual(len(loosened), 1)
-        self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
-        self.assertNotIn("case_dump_avoided_0", loosened[0].evidence)
+        self.assertEqual(loosened[0].evidence, tuple(f"case_flat_{index}" for index in range(3)))
+        self.assertNotIn("case_unsettled_0", loosened[0].evidence)
 
     def test_a_saved_skip_must_not_outweigh_the_missed_runners(self) -> None:
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
         self._recalled_skip(store, rule.id, 2, label="runner_missed", excess=-5.0)
-        self._recalled_skip(store, rule.id, 3, label="dump_avoided", start=20, excess=-1.0)
+        self._recalled_skip(store, rule.id, 3, label="dump_avoided", start=20, excess=1.0)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(result.proposed, ())
         self.assertEqual(result.candidates_tried, 0)

@@ -242,10 +242,12 @@ def stats(
     saved = missed = 0
     for case in cases:
         excess = _excess(case)
-        if _label(case) == "dump_avoided" and excess is not None and excess <= 0:
-            saved += 1
-        elif _label(case) == "runner_missed":
+        if case.action != "skip" or excess is None:
+            continue
+        if excess < 0:
             missed += 1
+        else:
+            saved += 1
     decided = saved + missed
     return Stats(
         n=len(scored),

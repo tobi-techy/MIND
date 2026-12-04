@@ -36,6 +36,8 @@ classifiers = [
 dependencies = [
     "pydantic==2.14.4",
     "fastapi==0.165.0",
+    # fastapi declares an unbounded opentelemetry-api>=1.44.0, and 1.46.0 made get_logger's version/schema_url keyword-only while fastapi's telemetry ASGI middleware still passes them positionally
+    "opentelemetry-api==1.45.3",
     "uvicorn==0.55.0",
 ]
 

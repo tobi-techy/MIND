@@ -40,10 +40,49 @@ Every stored object has `known_at`. Times are UTC, written like `2026-12-03T21:5
 ```json
 {"case_id": "case_8f3a21", "version": 2, "label": "loss", "pnl_pct": -18.0, "pnl_usd": -9.0,
  "settled_at": "2026-12-03T10:31:04Z", "settled_by": "manual", "known_at": "2026-12-03T10:31:04Z",
- "status": "settled", "synthetic": false}
+ "status": "settled", "synthetic": false, "attribution": null}
 ```
 
 `label` is one of `win`, `loss`, `flat`, `dump_avoided`, `runner_missed`, `rug`, `resolved_yes`, `resolved_no`. `status` is `open`, `partially_settled`, `settled` or `superseded`.
+
+## Attribution
+
+The check-back runner fills `outcome.attribution` when a case settles and leaves it `null` while the outcome is `open`. It is measured from prices the runner read, never supplied by the caller.
+
+```json
+{"benchmark": "implied_probability", "benchmark_return_pct": -100.0, "excess_return_pct": 100.0,
+ "execution_cost_pct": 0.12, "decision_return_pct": -100.0, "intent_met": null,
+ "luck_flag": "unclear", "decision_quality": 1.0}
+```
+
+| Field | Meaning |
+|---|---|
+| `benchmark` | `SOL` for a spot case, `implied_probability` for a prediction case, `null` for a perp case |
+| `benchmark_return_pct` | The return of a position you did not take: holding SOL over the same window, or holding the side the market priced as more likely, bought at its implied price |
+| `decision_return_pct` | The return of the action the case recorded, priced at settlement |
+| `excess_return_pct` | `decision_return_pct − benchmark_return_pct`, with a skip counted as a return of `0` |
+| `execution_cost_pct` | Slippage between quote and fill, plus fees as a share of notional |
+| `intent_met` | Whether the priced path touched `intent.target_pct` before `intent.stop_pct`, inside the horizon the case meant. `null` when the case carried no intent or that window was never read |
+| `decision_quality` | `excess_return_pct / 100`, clamped to `-1` and `1` |
+| `luck_flag` | The runner writes `unclear` today |
+
+### A skip's decision return is a counterfactual
+
+For a skip, `decision_return_pct` is not a return of the decision the case records, and nothing in the field says so. A prediction skip is priced as though you had bet yes at the implied price, so a skip on a favourite that lost reads `-100.0`; a spot skip is priced as though the token had been held. Either is `null` when the runner could not price it.
+
+Read `excess_return_pct` when the question is whether skipping was right. That field counts a skip as having returned `0`, so it is the skip counterfactual: `0 − benchmark_return_pct`.
+
+Worked example, a skip on a favourite that lost. The market priced yes at `0.62` and resolved `no`:
+
+| Field | Value | Why |
+|---|---|---|
+| `decision_return_pct` | `-100.0` | a `bet_yes` at `0.62` that paid `0` |
+| `benchmark_return_pct` | `-100.0` | holding that favourite lost the same |
+| `excess_return_pct` | `+100.0` | `0` against a benchmark that lost everything |
+
+Reverse the resolution and the same skip reads `decision_return_pct` `+61.29` with `excess_return_pct` `-61.29`: the field reports the bet you did not place in either direction.
+
+Consolidation applies one rule from this: a skip never counts as a decision that lost money, so a skip's counterfactual is never evidence for a new rule.
 
 ## Rule version
 

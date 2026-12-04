@@ -11,9 +11,9 @@
     },
     {
      "cases": 36,
-     "mean_excess_when_proceed": 33.20211747005307,
+     "mean_excess_when_proceed": 8.293983902761571,
      "name": "raw_notes",
-     "skip_count": 0
+     "skip_count": 2
     },
     {
      "cases": 36,
@@ -35,7 +35,20 @@
     }
    ],
    "cases": 36,
-   "changes": [],
+   "changes": [
+    {
+     "case_id": "case_replay_pred_poly_2732615",
+     "decided_at": "2026-11-23T15:17:20.431000Z",
+     "excess_pct": 1030.9278350515465,
+     "outcome": "resolved_yes"
+    },
+    {
+     "case_id": "case_replay_pred_poly_1224269",
+     "decided_at": "2026-11-26T23:40:58.558000Z",
+     "excess_pct": -117.64705882352942,
+     "outcome": "resolved_no"
+    }
+   ],
    "delta": {
     "ci_high": 0.0,
     "ci_low": 0.0,
@@ -56,9 +69,9 @@
     },
     {
      "cases": 506,
-     "mean_excess_when_proceed": -0.16006665104842552,
+     "mean_excess_when_proceed": 0.07889714981293465,
      "name": "raw_notes",
-     "skip_count": 353
+     "skip_count": 0
     },
     {
      "cases": 506,
@@ -74,9 +87,9 @@
     },
     {
      "cases": 506,
-     "mean_excess_when_proceed": -0.16006665104842552,
+     "mean_excess_when_proceed": 0.07889714981293465,
      "name": "shuffled",
-     "skip_count": 353
+     "skip_count": 0
     }
    ],
    "cases": 506,
@@ -2450,7 +2463,7 @@
    "settled": 506
   }
  ],
- "as_of": "2026-12-04T10:21:12.878183Z",
+ "as_of": "2026-12-04T10:34:24.682943Z",
  "attribution": "Data by Coingecko API",
  "audit": {
   "cases_audited": 542,

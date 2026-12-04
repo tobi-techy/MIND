@@ -755,6 +755,12 @@ class SpotTests(unittest.TestCase):
             ],
         )
 
+    def test_surrounding_whitespace_in_the_key_never_reaches_the_header(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        price, _ = self._spot(transport, api_key="\n  cg-key\n").sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(transport.calls, [(coingecko_spot_url("pro"), {"x-cg-pro-api-key": "cg-key"})])
+
     def test_demo_tier_calls_demo_host_with_demo_header(self) -> None:
         transport = KeyedTransport(self.PRICE)
         price, _ = self._spot(transport, api_key="cg-key", tier="demo").sol_usd()

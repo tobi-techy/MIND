@@ -17,6 +17,7 @@ from scripts.demo.find_moments import (
     LIVE_REASON,
     REPLAY_REASON,
     UNNAMED,
+    Findings,
     as_dict,
     collect,
     live_scan,
@@ -154,8 +155,6 @@ class LiveMomentTests(StoreCase):
         self.assertIn("0 of 0 baseline takes settled a loss, across 1 Prior skips", render(self.findings(scan)))
 
     def findings(self, *scans):
-        from scripts.demo.find_moments import Findings
-
         return Findings(as_of=NOW, live=tuple(scans), replay=(), loosened=())
 
 
@@ -194,6 +193,22 @@ class ReplayMomentTests(StoreCase):
         scan = replay_scan(self.store, self.report(treatment_skips=3, changes=(self.change("case_replay_momo"),)), where="report.json")
         self.assertEqual(scan.moments, ())
         self.assertIn("1 changes against a skip gap of 3", scan.note or "")
+
+    def test_a_report_that_carries_the_refusal_names_it_and_its_evidence(self):
+        self.write((decided("case_replay_momo", "buy", None),), (settled("case_replay_momo"),))
+        change = self.change("case_replay_momo") | {
+            "attribution": {"refused_by": "rule:R-thin", "refusal_evidence": ["case_replay_prior"]}
+        }
+        scan = replay_scan(self.store, self.report(treatment_skips=1, changes=(change,)), where="report.json")
+        self.assertEqual((scan.unnamed, scan.reason), (0, None))
+        (moment,) = scan.moments
+        self.assertEqual((moment.refuser, moment.evidence), ("rule:R-thin", ("case_replay_prior",)))
+
+    def test_a_report_without_the_refusal_says_it_was_not_recorded(self):
+        self.write((decided("case_replay_momo", "buy", None),), (settled("case_replay_momo"),))
+        scan = replay_scan(self.store, self.report(treatment_skips=1, changes=(self.change("case_replay_momo"),)), where="report.json")
+        text = render(Findings(as_of=NOW, live=(), replay=(scan,), loosened=()))
+        self.assertIn(f"1 of those rows are {UNNAMED}", text)
 
     def test_an_agent_the_arms_agree_on_is_quiet(self):
         self.write((decided("case_replay_momo", "buy", None),), (settled("case_replay_momo"),))
@@ -269,6 +284,7 @@ class RenderTests(StoreCase):
         text = out.getvalue()
         self.assertIn("read at 2026-12-06T00:00:00Z", text)
         self.assertIn("case_with_momo/case_without_momo", text)
+        self.assertIn("loss", text.split("cases")[1])
         self.assertIn("-31.40", text)
 
     def test_a_missing_store_is_a_clear_refusal(self):

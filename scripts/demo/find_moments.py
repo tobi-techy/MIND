@@ -37,7 +37,7 @@ BET_LOSSES = (("bet_yes", "resolved_no"), ("bet_no", "resolved_yes"))
 LOOSE_SUFFIX = "-loose"
 DEFAULT_REPORT = Path("evals/report.json")
 DEFAULT_DATASET = Path("evals/dataset.json")
-UNNAMED = "unrecorded"
+UNNAMED = "not recorded at decision time"
 LIVE_REASON = "no stored refusal blame and no rule version visible at the skip"
 REPLAY_REASON = "the shipped eval keeps the decision that skipped, not the rule behind it"
 
@@ -228,6 +228,19 @@ def _worst_first(moments: list[Moment]) -> tuple[Moment, ...]:
     return tuple(sorted(moments, key=lambda item: (item.take_pct is None, item.take_pct or 0.0)))
 
 
+def _change_blame(change: dict[str, Any]) -> tuple[str | None, tuple[str, ...]]:
+    """The refusal a re-rendered report carries per skipped case, flat or under its attribution."""
+    named = change.get("refused_by")
+    evidence = change.get("refusal_evidence") or change.get("evidence")
+    attribution = change.get("attribution")
+    if isinstance(attribution, dict):
+        named = named or attribution.get("refused_by")
+        evidence = evidence or attribution.get("refusal_evidence")
+    if not named:
+        return None, ()
+    return str(named), tuple(str(item) for item in (evidence or ()))
+
+
 def _arm_skips(agent: dict[str, Any], arm: str) -> int | None:
     for item in agent.get("arms") or []:
         if item.get("name") == arm:
@@ -266,7 +279,9 @@ def replay_scan(store: Store, report: dict[str, Any], *, where: str) -> Scan:
             outcome = _settled(store, case)
             if not _took_a_loss(case, outcome):
                 continue
-            unnamed += 1
+            refuser, evidence = _change_blame(change)
+            if refuser is None:
+                unnamed += 1
             moments.append(
                 Moment(
                     source="replay",
@@ -281,8 +296,8 @@ def replay_scan(store: Store, report: dict[str, Any], *, where: str) -> Scan:
                     label=outcome.label if outcome is not None else "open",
                     take_pct=_take_pct(outcome),
                     excess_pct=_excess_pct(outcome),
-                    refuser=None,
-                    evidence=(),
+                    refuser=refuser,
+                    evidence=evidence,
                 )
             )
     return Scan(
@@ -364,7 +379,8 @@ def collect(
         report = json.loads(report_path.read_text(encoding="utf-8"))
         scratch = Path(replay_store) if replay_store else Path(tempfile.mkdtemp(prefix="prior-moments-")) / "replay.db"
         resolved = _replay_store(scratch, dataset=dataset)
-        replay = (replay_scan(Store(resolved), report, where=f"{report_path} on {resolved}"),)
+        stamp = report.get("built_at") or "undated"
+        replay = (replay_scan(Store(resolved), report, where=f"{report_path} built {stamp}, on {resolved}"),)
     rules = tuple(item for store in stores for item in loosened(Store(store), now=now))
     return Findings(as_of=as_utc(now), live=live, replay=replay, loosened=rules)
 
@@ -441,7 +457,9 @@ def _pct(value: float | None) -> str:
 def _scan_lines(scan: Scan, limit: int) -> list[str]:
     lines = [
         f"Prior skip, baseline take, settled loss — {scan.source} {scan.where}",
-        "\t".join(("agent", "symbol", "market", "decided_at", "refuser", "take", "loss %", "excess %", "evidence", "cases")),
+        "\t".join(
+            ("agent", "symbol", "market", "decided_at", "refuser", "take", "settled", "loss %", "excess %", "evidence", "cases")
+        ),
     ]
     for moment in scan.moments[:limit]:
         lines.append(
@@ -453,6 +471,7 @@ def _scan_lines(scan: Scan, limit: int) -> list[str]:
                     format_utc(moment.decided_at),
                     moment.refuser or UNNAMED,
                     moment.take_action,
+                    moment.label,
                     _pct(moment.take_pct),
                     _pct(moment.excess_pct),
                     ",".join(moment.evidence) or "-",
@@ -467,7 +486,7 @@ def _scan_lines(scan: Scan, limit: int) -> list[str]:
         f"{scan.skips - scan.takes} of those instants the baseline skipped too"
     )
     if scan.unnamed:
-        lines.append(f"{scan.unnamed} of those refusers are {UNNAMED}: {scan.reason}")
+        lines.append(f"{scan.unnamed} of those rows are {UNNAMED}: {scan.reason}")
     if scan.note:
         lines.append(f"note: {scan.note}")
     return lines

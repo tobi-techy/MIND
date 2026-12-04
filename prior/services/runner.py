@@ -44,6 +44,16 @@ class ResolutionSource(Protocol):
 
 Outcome = Literal["settled", "deferred", "failed"]
 
+DEFERRED = "market is not resolved"
+
+
+def reading_outcome(reading: CheckBackReading) -> Outcome:
+    if reading.status == "settled":
+        return "settled"
+    if reading.error == DEFERRED:
+        return "deferred"
+    return "failed"
+
 
 @dataclass(frozen=True)
 class RunResult:
@@ -249,7 +259,7 @@ def _defer(store: CaseStore, checkback: CheckBack, read_at: datetime) -> None:
         status="failed",
         known_at=read_at,
         attempts=1,
-        error="market is not resolved",
+        error=DEFERRED,
         next_retry_at=read_at + timedelta(hours=1),
         synthetic=checkback.synthetic,
     )

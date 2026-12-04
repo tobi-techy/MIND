@@ -16,8 +16,9 @@ from urllib import error, request
 import uvicorn
 
 from prior.api.app import create_app
-from prior.core.models import EvalSummary, RuleVersion
+from prior.core.models import CheckBackReading, EvalSummary, RuleVersion
 from prior.store.sqlite import Store
+from prior.services.runner import run_due
 from tests.prior_factory import AGENT, case, claimed, outcome, rule, subject, utc
 
 NOW = utc(2026, 12, 1, 12)
@@ -86,6 +87,16 @@ def _stream_steps(text: str) -> list[dict[str, Any]]:
     return events
 
 
+class UnresolvedResolution:
+    resolved = False
+    outcome = None
+    resolve_at = None
+    source = "fixture-resolution"
+
+    def fetch_resolution(self, *, market_id: str) -> "UnresolvedResolution":
+        return self
+
+
 class ConsoleApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()
@@ -117,6 +128,68 @@ class ConsoleApiTests(unittest.TestCase):
             now=NOW,
         )
         self.base = _serve(self.store)
+
+    def _prediction(self, case_id: str, when: datetime) -> None:
+        built = case(case_id, when, action="skip")
+        self.store.record_case(
+            built.model_copy(
+                update={
+                    "kind": "prediction",
+                    "instrument": built.instrument.model_copy(update={"market_id": f"mkt_{case_id}"}),
+                }
+            )
+        )
+
+    def _read(self, case_id: str, when: datetime, *, error: str | None, attempts: int = 1) -> None:
+        for checkback in self.store.case_checkbacks(case_id):
+            self.store.append_checkback_reading(
+                CheckBackReading(
+                    id=f"cbr_{checkback.id}",
+                    checkback_id=checkback.id,
+                    case_id=checkback.case_id,
+                    horizon=checkback.horizon,
+                    due_at=checkback.due_at,
+                    status="settled" if error is None else "failed",
+                    known_at=when,
+                    attempts=attempts,
+                    error=error,
+                    next_retry_at=None if error is None else when + timedelta(hours=1),
+                    synthetic=True,
+                )
+            )
+
+    def test_a_deferred_check_back_is_not_counted_as_a_failure(self) -> None:
+        for index in range(16):
+            self._prediction(f"case_pending_{index:02d}", NOW - timedelta(days=2))
+
+        result = run_due(self.store, now=NOW, resolution=UnresolvedResolution())
+        self.assertEqual(result.report(), "ran\t16\nsettled\t0\ndeferred\t16\nfailed\t0\nskipped\t0")
+
+        status, body = _call(self.base, f"/overview?as_of={_iso(NOW)}", token=self.read_secret)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["memory_health"]["deferred_checkbacks"], 16)
+        self.assertEqual(body["memory_health"]["late_checkbacks"], 0)
+        self.assertEqual(
+            [item for item in body["needs_input"] if "check-back" in item],
+            ["0 check-backs failed, 16 deferred."],
+        )
+
+    def test_a_broken_read_and_a_closed_window_still_count_as_failed(self) -> None:
+        self._prediction("case_deferred", NOW - timedelta(days=2))
+        self._read("case_deferred", NOW - timedelta(hours=1), error="market is not resolved")
+        self._prediction("case_broke", NOW - timedelta(days=2))
+        self._read("case_broke", NOW - timedelta(hours=1), error="upstream 400: rate limited")
+        self._prediction("case_closed", NOW - timedelta(days=2))
+        self._read("case_closed", NOW - timedelta(hours=1), error="resolution window ended", attempts=3)
+
+        status, body = _call(self.base, f"/overview?as_of={_iso(NOW)}", token=self.read_secret)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["memory_health"]["deferred_checkbacks"], 1)
+        self.assertEqual(body["memory_health"]["late_checkbacks"], 2)
+        self.assertEqual(
+            [item for item in body["needs_input"] if "check-back" in item],
+            ["2 check-backs failed, 1 deferred."],
+        )
 
     def _seed(self) -> dict[str, Any]:
         self.store.record_subject(subject("sub_1", NOW - timedelta(days=10)))

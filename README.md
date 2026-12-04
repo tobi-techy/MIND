@@ -263,7 +263,7 @@ python -m prior.cli leak-test
 ```
 
 - After `pip install prior-sdk`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.
-- `prior checkbacks run --db ./prior.db` reads due check-backs and appends outcome versions. It needs `COINGECKO_API_KEY`. CoinGecko onchain price is a live pool price, not a historical candle, and the command does not invent one. `known_at` is the time the read returns.
+- `prior checkbacks run --db ./prior.db` reads due check-backs and appends outcome versions. It needs `COINGECKO_API_KEY`, and a **Pro** key needs `COINGECKO_TIER=pro`: the default tier is `demo`, so a Pro key on the demo base returns a 400 (`error_code 10010`) and the read reports no price. CoinGecko onchain price is a live pool price, not a historical candle, and the command does not invent one. `known_at` is the time the read returns.
 - `python -m prior.api --db ./prior.db` serves the same SQLite file. Reads take `as_of` and go through `visible_at`. Lists return `{items, next_cursor}`. Keys use `pr_live_` and `pr_test_`. Only the hash is stored. Postgres waits. There is no second database.
 - Add `--json` to any command for scripts.
 - `leak-test` runs the time-honesty checks against the Cases in your database and exits non-zero on failure. An empty database doesn't count as a pass.
@@ -339,6 +339,8 @@ swap = jupiter.wrap(my_swap_fn)   # your function, your signer
 ```
 
 The wrapper records quote, fill, slippage, fees and the transaction signature. A failed swap is stored as `failed` and the original error is re-raised.
+
+A spot arm prices its token through CoinGecko onchain by mint, which needs `COINGECKO_API_KEY`, and a Pro key needs `COINGECKO_TIER=pro` because the default tier is `demo`. Without both, the arm records no spot case and says `no_price_source` instead of a price; it never fills the gap with a number it did not read.
 
 Spot prices: Data by CoinGecko API.
 

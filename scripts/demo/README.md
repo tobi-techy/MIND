@@ -1,0 +1,93 @@
+# Demo harness
+
+Two agents, one feed, memory on vs off. The same decision function runs twice per
+subject: `case_with_*` sees Prior's memory, `case_without_*` sees an empty set.
+Both arms share one `agent_id` per subject, both are paper (0.01 SOL quote), and
+neither writes an execution row. The arm is on the Case.
+
+There are two entry points.
+
+## The acceptance run
+
+`scripts.demo.run` builds a store from the bundled fixtures and verifies it end to
+end. This is the command that has to stay green:
+
+```bash
+python -m scripts.demo.run --verify --store /tmp/demorun/demo.db
+```
+
+It prints the store's fingerprint and the audit result and exits 0 when both
+match. `--json` prints the same as JSON. The fingerprint is over the cases as
+written, so a change to what the recorder writes changes it.
+
+## One live tick
+
+`scripts.demo.loop` reads the live Jupiter prediction feed, selects markets,
+records one `case_with_*` and one `case_without_*` per market through
+`record_case`, then runs the check-backs that are due.
+
+```bash
+COINGECKO_TIER=pro PRIOR_DEMO_DB=~/.capy/work/demo-run/live.db \
+  python -m scripts.demo.loop --json
+```
+
+The store defaults to `~/.capy/work/demo-loop/prior.db` and `PRIOR_DEMO_DB`
+overrides it. A market a previous tick already recorded is not written again: its
+two ids come back as `already_recorded` instead of a duplicate Case. Exit 2 means
+the demo window is closed.
+
+The tick decides at `max(tick start, feed seen_at)`. A snapshot fetched after the
+tick start would otherwise be rejected by `prior.recall` as seen after its own
+cutoff. Recall goes through the core `prior.recall.recall` path at
+`store.visible_at(cutoff)`, the same call `prior/replay.py` recomputes, so a live
+case replays exactly as the audit rebuilds it.
+
+Empty fields are honest. `spot_status: "no_price_source"` with no `spot_cases`
+means the spot arm could not read a price; `settled: 0` with a null delta means
+nothing has settled yet. The loop never fills either with a number it did not
+read.
+
+## The spot arm's price source
+
+The memecoin spot arm prices its token through CoinGecko onchain by mint, which
+needs `COINGECKO_API_KEY`, and a **Pro** key needs `COINGECKO_TIER=pro`:
+
+- The default tier is `demo`. A Pro key sent to the demo base returns a 400 with
+  `error_code 10010` ("If you are using Pro API key, please change your root URL
+  from api.coingecko.com to pro-api.coingecko.com").
+- With the tier unset, the arm reports `spot_status: "no_price_source"` and
+  records no spot case. It does not fall back to a demo key or a stale candle.
+- Set the tier where the tick runs, not just once in a shell. A tier left to the
+  environment default is a demo that dies quietly the first time someone runs it
+  by hand.
+
+Every Spot output carries "Data by Coingecko API".
+
+## Check-backs
+
+A Check-back is created the moment a Case is recorded, skips included. The
+horizons come from `prior/services/checkback.py`:
+
+| Market | Horizons | The one that settles it |
+|---|---|---|
+| Spot | 1h · 6h · 24h · 7d | 24h |
+| Prediction | resolution, polled hourly for up to 30 days | resolution |
+
+A prediction check-back is due at `decided_at` and reads at `event_at`, 30 days
+out, so it defers hourly ("market is not resolved") until the market settles. The
+loop runs whatever `run_due` returns and reports its counts unchanged, deferrals
+included.
+
+## The audit
+
+`scripts/demo/audit.py` has no CLI. Call it over a store's case ids:
+
+```python
+from scripts.demo.audit import audit, leak
+
+report = audit(path, case_ids)   # replay every case, count violations
+honesty = leak(path)             # no knowledge from after a decision's cutoff
+```
+
+A replay violation or a leak violation is a defect, reported with the case id and
+the exact violation text.

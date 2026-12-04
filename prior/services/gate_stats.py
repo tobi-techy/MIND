@@ -34,6 +34,7 @@ from collections.abc import Iterable
 from hashlib import sha256
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import lru_cache
 from math import comb, floor, log10
 from random import Random
 from typing import Any
@@ -42,6 +43,7 @@ from prior.core.conditions import matches
 from prior.core.models import Case, RuleVersion
 from prior.core.time import as_utc
 
+MIN_EVIDENCE = 8
 MIN_EFFECTIVE = 15
 HOLDOUT_FRACTION = 0.25
 HOLDOUT_MIN_EFFECTIVE = 10
@@ -328,6 +330,7 @@ class Gate:
         *,
         now: datetime,
         seed: int = 0,
+        min_evidence: int = MIN_EVIDENCE,
         min_effective: float = MIN_EFFECTIVE,
         fdr_q: float = FDR_Q,
         holdout_fraction: float = HOLDOUT_FRACTION,
@@ -340,12 +343,14 @@ class Gate:
         )
         self.now = as_utc(now)
         self.seed = seed
+        self.min_evidence = min_evidence
         self.min_effective = min_effective
         self.fdr_q = fdr_q
         self.resamples = resamples
         self._holdout_ids = {case.id for case in self.holdout}
         self._candidates: list[Candidate] = []
         self._screens: tuple[Screen, ...] | None = None
+        self._priced: dict[tuple[tuple[str, ...], str], Stats] = {}
 
     @property
     def candidates_tried(self) -> int:
@@ -442,18 +447,31 @@ class Gate:
                     screens[index] = replace(screen, q_value=q_value)
         return tuple(screens)
 
+    def _priced_stats(self, fired: tuple[Case, ...], statistic: str) -> Stats:
+        """One statistic over one fired set, priced once however many conditions fire it.
+
+        A grid of thresholds fires the same set of cases from many conditions,
+        and the bootstrap is the run's whole cost, so two candidates that fire
+        the same cases read the same interval rather than paying for it twice.
+        """
+
+        key = (tuple(sorted(case.id for case in fired)), statistic)
+        priced = self._priced.get(key)
+        if priced is None:
+            priced = stats(fired, statistic=statistic, seed=self.seed, resamples=self.resamples)
+            self._priced[key] = priced
+        return priced
+
     def _validate(self, candidate: Candidate) -> Screen:
         fired = candidate.fired
         statistic = candidate.statistic
-        found = stats(fired, statistic=statistic, seed=self.seed, resamples=self.resamples)
-        realized = found if statistic == REALIZED else stats(fired, statistic=REALIZED, seed=self.seed, resamples=self.resamples)
-        counterfactual = (
-            found if statistic == SKIPPED else stats(fired, statistic=SKIPPED, seed=self.seed, resamples=self.resamples)
-        )
+        found = self._priced_stats(fired, statistic)
+        realized = found if statistic == REALIZED else self._priced_stats(fired, REALIZED)
+        counterfactual = found if statistic == SKIPPED else self._priced_stats(fired, SKIPPED)
         in_holdout = None
         if self.holdout:
             held = tuple(case for case in fired if case.id in self._holdout_ids)
-            in_holdout = stats(held, statistic=statistic, seed=self.seed, resamples=self.resamples)
+            in_holdout = self._priced_stats(held, statistic)
         rejected: list[str] = []
         if text_contradicts(candidate.text, candidate.condition):
             rejected.append("text")
@@ -461,6 +479,8 @@ class Gate:
             rejected.append("undoing")
         p_value = None if candidate.undoings < 1 or not fired else _binomial_tail(candidate.undoings, len(fired))
         if candidate.family:
+            if len(candidate.evidence) < self.min_evidence:
+                rejected.append("evidence")
             if not self.holdout:
                 rejected.append("no_holdout")
             if not claims_edge(found.mean_edge, statistic) or found.crosses_zero:
@@ -492,6 +512,20 @@ class Gate:
         )
 
 
+@lru_cache(maxsize=8)
+def _draw_indices(count: int, *, resamples: int, seed: int) -> tuple[int, ...]:
+    """Which cluster each resample draws, replayed for every candidate of that shape.
+
+    A bootstrap starts a fresh `Random(seed)` and draws the same sequence
+    whenever the cluster count matches, so the indices are a pure function of
+    `(count, resamples, seed)`: a grid of thresholds that fires clusters of one
+    size pays for its draws once and reads the identical resamples.
+    """
+
+    rng = Random(seed)
+    return tuple(rng.randrange(count) for _ in range(resamples * count))
+
+
 def _bootstrap(
     cases: tuple[Case, ...],
     edges: tuple[float, ...],
@@ -503,20 +537,21 @@ def _bootstrap(
 ) -> tuple[float | None, float | None]:
     """Resample whole clusters, so one crowded situation cannot fake precision."""
 
-    blocks: dict[tuple[Any, ...], list[tuple[float, float]]] = {}
+    blocks: dict[tuple[Any, ...], tuple[float, float]] = {}
     for case, edge, weight in zip(cases, edges, weighted):
-        blocks.setdefault(cluster_key(case), []).append((edge, weight))
+        total, mass = blocks.get(cluster_key(case), (0.0, 0.0))
+        blocks[cluster_key(case)] = (total + edge * weight, mass + weight)
     keys = sorted(blocks, key=repr)
     if not keys:
         return None, None
-    rng = Random(seed)
+    blocks_by_key = [blocks[key] for key in keys]
+    indices = _draw_indices(len(keys), resamples=max(1, resamples), seed=seed)
+    blocks_resampled = [blocks_by_key[index][0] for index in indices]
+    masses_resampled = [blocks_by_key[index][1] for index in indices]
     draws: list[float] = []
-    for _ in range(max(1, resamples)):
-        total = weight_sum = 0.0
-        for _ in range(len(keys)):
-            for edge, weight in blocks[keys[rng.randrange(len(keys))]]:
-                total += edge * weight
-                weight_sum += weight
+    for start in range(0, len(indices), len(keys)):
+        total = sum(blocks_resampled[start : start + len(keys)])
+        weight_sum = sum(masses_resampled[start : start + len(keys)])
         if weight_sum > 0:
             draws.append(total / weight_sum)
     if not draws:

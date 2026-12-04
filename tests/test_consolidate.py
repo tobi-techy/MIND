@@ -63,10 +63,11 @@ def _outcome(
     status: str = "settled",
     known_day: int | None = None,
     no_attribution: bool = False,
+    benchmark: float = -1.0,
 ) -> Outcome:
     settled_at = WHEN + timedelta(days=day, hours=2)
     known_day = day if known_day is None else known_day
-    decision_return = None if excess is None else (excess - 1 if decision is None else decision)
+    decision_return = None if excess is None else (excess + benchmark if decision is None else decision)
     return Outcome(
         case_id=case_id,
         version=1,
@@ -78,7 +79,7 @@ def _outcome(
         if no_attribution
         else Attribution(
             benchmark="SOL",
-            benchmark_return_pct=-1,
+            benchmark_return_pct=benchmark,
             excess_return_pct=excess,
             decision_return_pct=decision_return,
             decision_quality=None if excess is None else excess / 100,
@@ -101,6 +102,90 @@ def _losses(count: int, *, start: int = 0, prefix: str = "case_loss") -> list[tu
         (_case(f"{prefix}_{index}", start + index), _outcome(f"{prefix}_{index}", start + index))
         for index in range(count)
     ]
+
+
+LIQUIDITY = (20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000, 90_000)
+
+
+def _spread_losses(count: int, *, start: int = 0) -> list[tuple[Case, Outcome | None]]:
+    """`count` losses sharing the holders fact, each its own banded liquidity."""
+
+    return [
+        (
+            _case(
+                f"case_loss_{index}",
+                start + index,
+                facts={FACT: 70, "liquidity_usd": LIQUIDITY[index % len(LIQUIDITY)], "price_usd": 1},
+            ),
+            _outcome(f"case_loss_{index}", start + index),
+        )
+        for index in range(count)
+    ]
+
+
+def _wins_below(count: int, *, start: int) -> list[tuple[Case, Outcome | None]]:
+    """`count` winners under the holders the losses share, so the skip has a contrast."""
+
+    return [
+        (
+            _case(
+                f"case_win_{index}",
+                start + index,
+                facts={FACT: 20, "liquidity_usd": LIQUIDITY[index % len(LIQUIDITY)], "price_usd": 1},
+            ),
+            _outcome(f"case_win_{index}", start + index, label="win", excess=5.0),
+        )
+        for index in range(count)
+    ]
+
+
+def _priced_book(with_holders: bool = True) -> list[tuple[Case, Outcome | None]]:
+    """Losses sharing two facts, with winners that give each fact its own fired set.
+
+    The liquidity cases are the ones the correction must hold in check: eight
+    losses and four winners low on the ladder fire twelve cases, nine of them
+    undoings, which is a p that clears the q on its own and does not clear it
+    beside the holders fact the same losses share.
+    """
+
+    def facts(index: int, holders: int, liquidity: int) -> dict:
+        shared = {FACT: holders} if with_holders else {}
+        return {**shared, "liquidity_usd": liquidity, "price_usd": 1}
+
+    losses = [
+        (
+            _case(f"case_loss_{index}", index, facts=facts(index, 70, LIQUIDITY[index])),
+            _outcome(f"case_loss_{index}", index),
+        )
+        for index in range(8)
+    ]
+    held = [
+        (
+            _case(f"case_held_win_{index}", 20 + index, facts=facts(index, 70, 10_000)),
+            _outcome(
+                f"case_held_win_{index}",
+                20 + index,
+                label="win",
+                excess=5.0,
+                benchmark=-1.0 if index < 2 else 1.0,
+            ),
+        )
+        for index in range(7)
+    ]
+    cheap = [
+        (
+            _case(f"case_cheap_win_{index}", 30 + index, facts=facts(index, 20, LIQUIDITY[index])),
+            _outcome(
+                f"case_cheap_win_{index}",
+                30 + index,
+                label="win",
+                excess=5.0,
+                benchmark=-1.0 if index < 1 else 1.0,
+            ),
+        )
+        for index in range(4)
+    ]
+    return losses + held + cheap
 
 
 def _skip_rule(store: Store, rule_id: str, handle: str, value: float, *, effect: str = "skip") -> RuleVersion:
@@ -142,14 +227,45 @@ class _StoreMixin:
         return store
 
 
+class PricedSearchTests(_StoreMixin, unittest.TestCase):
+    def test_a_candidate_that_passes_alone_is_refused_once_the_search_is_priced(self) -> None:
+        """The same condition fails the correction only because the search is priced.
+
+        Alone, the liquidity candidate's p is its q and it clears the floor; with
+        the holders fact the losses also share priced beside it, the same p comes
+        back as a q above the floor, so the run cannot promote it.
+        """
+
+        store = self._store()
+        _record(store, _priced_book())
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual((result.family, result.candidates_tried), (2, 2))
+        priced = {screen.handle: screen for screen in result.screened}["R-liquidity_usd-ge-20000"]
+        self.assertEqual(len(priced.evidence), MIN_EVIDENCE)
+        self.assertLessEqual(priced.p_value or 1.0, FDR_Q)
+        self.assertGreater(priced.q_value or 0.0, FDR_Q)
+        self.assertIn("fdr", priced.rejected)
+        self.assertEqual(result.proposed, ())
+
+        alone = self._store()
+        _record(alone, _priced_book(with_holders=False))
+        control = consolidate(alone, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual((control.family, control.candidates_tried), (1, 1))
+        (passing,) = control.screened
+        self.assertEqual(passing.handle, priced.handle)
+        self.assertAlmostEqual(passing.p_value or 0.0, priced.p_value or 0.0)
+        self.assertAlmostEqual(passing.q_value or 0.0, priced.p_value or 0.0)
+        self.assertNotIn("fdr", passing.rejected)
+
+
 class ProposalTests(_StoreMixin, unittest.TestCase):
     def test_eight_shared_losses_are_one_situation_and_the_run_stamps_its_reading(self) -> None:
-        """One repeated situation is one sample, so the gate refuses it.
+        """A book one setup repeated offers no hypothesis, so nothing is priced.
 
-        Eight losses on identical facts are one cluster, so the split has zero
-        held-out situations and the gate refuses: the run reads the history,
-        builds the candidate, and stamps both with its own clock, and writes no
-        version.
+        Eight losses on identical facts share only facts every case in the book
+        answers, so every condition they allow would skip the whole book: the
+        module refuses to register one, the family it prices is empty, and the
+        run still stamps the reading it took with its own clock.
         """
 
         store = self._store()
@@ -157,13 +273,9 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(result.known_at, LATER)
         self.assertEqual(result.proposed, ())
-        self.assertEqual(len(result.screened), 1)
-        screen = result.screened[0]
-        self.assertEqual(screen.rejected, ("no_holdout",))
-        self.assertEqual(screen.handle, "R-evidence")
-        self.assertEqual(screen.condition, {"all": [{"fact": FACT, "op": ">=", "value": 70}]})
-        self.assertEqual(screen.text, DRAFT_TEXT)
-        self.assertEqual(screen.evidence, result.considered)
+        self.assertEqual(result.family, 0)
+        self.assertEqual(result.candidates_tried, 0)
+        self.assertEqual(result.screened, ())
         self.assertEqual(store.rule_versions(LATER), ())
 
     def test_only_settled_cases_known_by_the_run_are_considered(self) -> None:
@@ -223,7 +335,7 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         losses = _losses(MIN_EVIDENCE)
         winners = [
             (
-                _case(f"case_small_win_{index}", 100 + index),
+                _case(f"case_small_win_{index}", 100 + index, facts={FACT: 20, "price_usd": 1}),
                 _outcome(f"case_small_win_{index}", 100 + index, label="win", excess=5.0),
             )
             for index in range(30)
@@ -271,7 +383,7 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
     def test_nothing_is_promoted_and_the_current_rule_stays_current(self) -> None:
         store = self._store()
         current = _skip_rule(store, "rv_current", "R-current", 40)
-        _record(store, _losses(MIN_EVIDENCE))
+        _record(store, _spread_losses(MIN_EVIDENCE) + _wins_below(MIN_EVIDENCE, start=MIN_EVIDENCE))
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(result.proposed, ())
         self.assertEqual(result.screened[0].rejected, ("no_holdout",))
@@ -281,7 +393,7 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
 
     def test_the_injected_draft_sees_only_the_considered_cases(self) -> None:
         store = self._store()
-        _record(store, _losses(MIN_EVIDENCE))
+        _record(store, _spread_losses(MIN_EVIDENCE) + _wins_below(MIN_EVIDENCE, start=MIN_EVIDENCE))
         seen: list[tuple[dict, tuple[str, ...]]] = []
 
         def draft(condition: dict, cases: tuple[Case, ...]) -> str:
@@ -291,7 +403,8 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0][0], result.screened[0].condition)
-        self.assertEqual(seen[0][1], tuple(item.id for item in result.considered))
+        self.assertEqual(seen[0][1], tuple(item.id for item in result.screened[0].evidence))
+        self.assertTrue(set(seen[0][1]) <= {item.id for item in result.considered})
         self.assertEqual(result.proposed, ())
 
     def test_the_supplied_cases_are_not_mutated(self) -> None:

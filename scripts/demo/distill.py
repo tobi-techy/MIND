@@ -57,6 +57,7 @@ class Distillation:
     mode: str
     screens: tuple[Screen, ...]
     candidates_tried: int
+    family: int
     proposals: tuple[Proposal, ...]
     conflicts: tuple[str, ...]
     errors: tuple[str, ...]
@@ -131,6 +132,7 @@ def distill(
         mode="write" if write else "screen",
         screens=screens,
         candidates_tried=result.candidates_tried,
+        family=result.family,
         proposals=tuple(proposals),
         gates=result.screened,
         conflicts=(),
@@ -154,6 +156,7 @@ def render(distillation: Distillation, attribution: str = ATTRIBUTION) -> str:
         )
     lines.append(f"considered\t{len(distillation.screens)}")
     lines.append(f"candidates_tried\t{distillation.candidates_tried}")
+    lines.append(f"family\t{distillation.family}")
     lines.append(f"proposed\t{len(distillation.proposals)}")
     lines.append(f"passed\t{_flag(distillation.passed)}")
     lines.extend(f"conflict\t{item}" for item in distillation.conflicts)
@@ -188,6 +191,7 @@ def as_dict(distillation: Distillation, attribution: str = ATTRIBUTION) -> dict[
         "screens": [screen.as_dict() for screen in distillation.screens],
         "considered": len(distillation.screens),
         "candidates_tried": distillation.candidates_tried,
+        "family": distillation.family,
         "proposed": len(distillation.proposals),
         "passed": distillation.passed,
         "conflicts": list(distillation.conflicts),
@@ -235,6 +239,7 @@ def _refused(
         mode="write" if write else "screen",
         screens=(),
         candidates_tried=0,
+        family=0,
         proposals=(),
         conflicts=(detail,) if duplicate else (),
         errors=() if duplicate else (detail,),

@@ -15,7 +15,15 @@ from typing import Any
 from prior.core.conditions import matches
 from prior.core.models import Case, RuleEffect, RuleVersion
 from prior.core.time import as_utc
-from prior.services.gate_stats import FDR_Q, SKIPPED, Gate, Screen, benjamini_hochberg_q, fired_by
+from prior.services.gate_stats import (
+    FDR_Q,
+    MIN_EVIDENCE,
+    SKIPPED,
+    Gate,
+    Screen,
+    benjamini_hochberg_q,
+    fired_by,
+)
 from prior.store.ports import CaseStore
 
 __all__ = (
@@ -27,7 +35,6 @@ __all__ = (
     "promotable",
 )
 
-MIN_EVIDENCE = 8
 _PRICE_ORDINARY = (0.01, 0.5, 1.0, 100.0)
 _FACT_ORDINARY = (0, 1, 10, 40, 70, 100)
 Draft = Callable[[dict[str, Any], tuple[Case, ...]], str]
@@ -35,10 +42,20 @@ Draft = Callable[[dict[str, Any], tuple[Case, ...]], str]
 
 @dataclass(frozen=True)
 class ConsolidationResult:
+    """What a run searched, and what survived the correction.
+
+    `candidates_tried` counts every candidate the gate saw, a loosening
+    included. `family` counts the discovery candidates alone, the family
+    Benjamini-Hochberg prices: a report reads it as how many conditions the
+    search paid for, which is what makes the run's one surviving condition
+    mean something.
+    """
+
     considered: tuple[Case, ...]
     proposed: tuple[RuleVersion, ...]
     known_at: datetime
     candidates_tried: int
+    family: int = 0
     screened: tuple[Screen, ...] = ()
 
 
@@ -79,28 +96,24 @@ def consolidate(
         and getattr(case.outcome, "attribution", None) is not None
     )
     proposed: list[RuleVersion] = []
-    gate = Gate(considered, now=clock)
-    under = [case for case in gate.train if _lost_money(case)]
-    observed = [
-        case for case in gate.train if case.action != "skip" and _excess(case) is not None
-    ]
-    condition = _condition_from(under, observed)
-    if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
-        under_ids = {case.id for case in under}
-        evidence = tuple(case for case in considered if case.id in under_ids)
-        fired = tuple(
-            case
-            for case in considered
-            if case.action != "skip" and matches(condition, case.snapshot.facts, case.decided_at)
-        )
-        gate.consider(
-            condition,
-            text=writer(condition, evidence),
-            evidence=evidence,
-            handle="R-evidence",
-            fired=fired,
-            statistic=SKIPPED,
-        )
+    gate = Gate(considered, now=clock, min_evidence=min_evidence)
+    under = tuple(case for case in gate.train if _lost_money(case))
+    family = 0
+    if len(under) >= min_evidence:
+        for condition in _conditions(under, considered):
+            if not promotable(condition, clock):
+                continue
+            evidence = tuple(
+                case for case in under if matches(condition, case.snapshot.facts, case.decided_at)
+            )
+            family += 1
+            gate.consider(
+                condition,
+                text=writer(condition, evidence),
+                evidence=evidence,
+                handle=_handle(condition),
+                statistic=SKIPPED,
+            )
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
             continue
@@ -127,6 +140,7 @@ def consolidate(
         proposed=tuple(proposed),
         known_at=clock,
         candidates_tried=gate.candidates_tried,
+        family=family,
         screened=gate.screened(),
     )
 
@@ -152,40 +166,59 @@ def _write(store: CaseStore, screen: Screen, clock: datetime, agent_id: str) -> 
     return version
 
 
-def _condition_from(cases: list[Case], considered: tuple[Case, ...] = ()) -> dict[str, Any] | None:
-    """The shared fact whose threshold excludes the most other considered cases.
+def _conditions(under: tuple[Case, ...], considered: tuple[Case, ...]) -> tuple[dict[str, Any], ...]:
+    """Every condition the derivation evaluates, one per fact the losses share.
 
-    A fact every token has would fire the condition on the cases that did not
-    lose, and the fired set would then carry the mean back over the benchmark.
+    A candidate is the fact and the tightest threshold that still covers every
+    losing case, which is the condition this module has always built: the
+    threshold is not a free parameter, so the only choice the search makes is
+    which fact to cite, and each fact's candidate is registered whether or not
+    it screens. That is what puts the search inside the correction's family.
+
+    A condition every settled case already answers is no hypothesis about this
+    book, so it is not registered: a blanket skip is the one rule the module
+    refuses to propose. Two facts that answer the same cases are one hypothesis
+    about this book, so only the first of them is registered. Both counts are
+    match counts over the settled cases, never outcomes.
     """
 
-    if not cases:
-        return None
-    shared = set(cases[0].snapshot.facts)
-    for case in cases[1:]:
+    if not under:
+        return ()
+    shared = set(under[0].snapshot.facts)
+    for case in under[1:]:
         shared &= set(case.snapshot.facts)
-    members = {case.id for case in cases}
-    others = [case for case in considered if case.id not in members]
-    best: tuple[float, bool, str] | None = None
-    chosen: dict[str, Any] | None = None
-    for fact in shared:
-        numbers = [_number(case.snapshot.facts.get(fact)) for case in cases]
+    conditions: list[dict[str, Any]] = []
+    fired_sets: set[frozenset[str]] = set()
+    blanket = len(considered)
+    for fact in sorted(shared):
+        numbers = [_number(case.snapshot.facts.get(fact)) for case in under]
         if any(number is None for number in numbers):
             continue
-        values = [number for number in numbers if number is not None]
-        condition = {"all": [{"fact": fact, "op": ">=", "value": min(values)}]}
-        when = cases[0].decided_at
-        if not all(matches(condition, case.snapshot.facts, case.decided_at) for case in cases):
+        condition = {"all": [{"fact": fact, "op": ">=", "value": min(numbers)}]}
+        if not all(matches(condition, case.snapshot.facts, case.decided_at) for case in under):
             continue
-        if not promotable(condition, when):
-            continue
-        excluded = sum(
-            1 for case in others if not matches(condition, case.snapshot.facts, case.decided_at)
+        fired = frozenset(
+            case.id
+            for case in considered
+            if matches(condition, case.snapshot.facts, case.decided_at)
         )
-        rank = (-float(excluded), _is_price(fact), fact)
-        if best is None or rank < best:
-            best, chosen = rank, condition
-    return chosen
+        if len(fired) >= blanket or fired in fired_sets:
+            continue
+        fired_sets.add(fired)
+        conditions.append(condition)
+    return tuple(conditions)
+
+
+def _handle(condition: dict[str, Any]) -> str:
+    """A rule handle naming the condition, so a run's id says what it searched."""
+
+    leaf = _leaf(condition) or {}
+    fact = str(leaf.get("fact"))
+    op = {"<=": "le", ">=": "ge", "==": "eq", "!=": "ne", "<": "lt", ">": "gt"}.get(str(leaf.get("op")), "op")
+    value = leaf.get("value")
+    shown = f"{value:.6g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+    slug = "".join(character if character.isalnum() or character in "._-" else "_" for character in f"{fact}-{op}-{shown}")
+    return f"R-{slug}"
 
 
 def _too_cautious(rule: RuleVersion, cases: tuple[Case, ...], clock: datetime) -> dict[str, Any] | None:

@@ -195,7 +195,9 @@ class InductionTests(unittest.TestCase):
         win sits below the liquidity floor the losses share, so the fired set
         is the losses alone. The id-hash holdout carries thirteen of those
         situations, above the ten a holdout needs, and the proposal is the
-        threshold the evidence shares.
+        threshold the evidence shares. Every fact the losses share is priced as
+        a candidate of its own, so the family is the facts on offer, not one
+        condition the derivation picked before the correction saw anything.
         """
 
         pairs = [self._loss(f"loss_{index}", index, facts=self._spread(index)) for index in range(40)]
@@ -204,13 +206,15 @@ class InductionTests(unittest.TestCase):
         self.addCleanup(store.close)
         self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(result.family, 1)
+        self.assertEqual(result.candidates_tried, result.family)
         self.assertEqual(len(result.proposed), 1)
         version = result.proposed[0]
         self.assertEqual(version.status, "proposed")
         self.assertEqual(version.effect.type, "skip")
         self.assertEqual(version.agent_id, AGENT)
-        self.assertEqual(version.handle, "R-evidence")
-        self.assertEqual(version.condition, {"all": [{"fact": "liquidity_usd", "op": ">=", "value": 20000}]})
+        self.assertEqual(version.handle, "R-liquidity_usd-ge-20000")
+        self.assertEqual(version.condition, {"all": [{"fact": "liquidity_usd", "op": ">=", "value": 20000.0}]})
         self.assertIn("liquidity_usd", version.text)
         train, _ = split(result.considered)
         self.assertEqual(
@@ -272,12 +276,22 @@ class InductionTests(unittest.TestCase):
         The forty skips carry no outcome to hold out on and answer the same
         facts, so the split leaves zero situations to test and the gate refuses
         even though forty non-skip cases look like plenty. The fired count stays
-        at the eight losses that actually matched.
+        at the eight losses that actually matched. The skips sit below the
+        liquidity the losses share, so one condition covers the losses and the
+        candidate is priced rather than skipped over.
         """
 
-        pairs = [self._loss(f"under_{index}", index) for index in range(MIN_EVIDENCE)]
+        pairs = [
+            self._loss(f"under_{index}", index, facts={"top10_holders_pct": 90, "liquidity_usd": 20000, "price_usd": 1})
+            for index in range(MIN_EVIDENCE)
+        ]
         pairs += [
-            self._skip(f"skip_{index}", MIN_EVIDENCE + index, benchmark_return_pct=-1.0)
+            self._skip(
+                f"skip_{index}",
+                MIN_EVIDENCE + index,
+                benchmark_return_pct=-1.0,
+                facts={"top10_holders_pct": 20, "liquidity_usd": 10000, "price_usd": 1},
+            )
             for index in range(5 * MIN_EVIDENCE)
         ]
         store = Store(self.path)
@@ -285,21 +299,36 @@ class InductionTests(unittest.TestCase):
         self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(result.considered), 6 * MIN_EVIDENCE)
+        self.assertEqual(result.family, 1)
         self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(result.screened[0].handle, "R-liquidity_usd-ge-20000")
         self.assertEqual(result.proposed, ())
         self.assertEqual(result.screened[0].rejected, ("no_holdout",))
         self.assertEqual(result.screened[0].stats.fired, MIN_EVIDENCE)
 
     def test_skipped_runner_misses_do_not_carry_the_gate(self) -> None:
-        pairs = [self._loss(f"under_{index}", index) for index in range(MIN_EVIDENCE)]
-        pairs += [self._win(f"win_{index}", MIN_EVIDENCE + index) for index in range(3 * MIN_EVIDENCE)]
-        pairs += [self._skip(f"skip_{index}", 4 * MIN_EVIDENCE + index) for index in range(5 * MIN_EVIDENCE)]
+        pairs = [
+            self._loss(f"under_{index}", index, facts={"top10_holders_pct": 90, "liquidity_usd": 20000, "price_usd": 1})
+            for index in range(2 * MIN_EVIDENCE)
+        ]
+        pairs += [
+            self._win(f"win_{index}", 2 * MIN_EVIDENCE + index, facts=self._below(index % len(self._SOL)))
+            for index in range(3 * MIN_EVIDENCE)
+        ]
+        pairs += [
+            self._skip(f"skip_{index}", 5 * MIN_EVIDENCE + index, facts=self._below(index % len(self._SOL)))
+            for index in range(5 * MIN_EVIDENCE)
+        ]
         store = Store(self.path)
         self.addCleanup(store.close)
         self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
-        self.assertEqual(len(result.considered), 9 * MIN_EVIDENCE)
+        self.assertEqual(len(result.considered), 10 * MIN_EVIDENCE)
         self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(
+            result.screened[0].stats.fired,
+            len([case for case in result.considered if case.id.startswith("under_")]),
+        )
         self.assertEqual(result.proposed, ())
         self.assertEqual(store.rule_versions(LATER), ())
 

@@ -81,9 +81,18 @@ class Attribution(PriorModel):
 
     benchmark: str | None = None
     benchmark_return_pct: float | None = None
+    """The return of a position you did not take: holding SOL over the same window for a spot case, or
+    the side the market priced as more likely, bought at its implied price, for a prediction case.
+    `None` when the runner could not price it."""
     excess_return_pct: float | None = None
+    """`decision_return_pct - benchmark_return_pct`, with a skip counted as a return of `0`. This is the
+    field that answers whether skipping was right, and a skip never counts as a decision that lost."""
     execution_cost_pct: float | None = None
     decision_return_pct: float | None = None
+    """The return of the action the case recorded, priced at settlement. For a skip it is a
+    counterfactual rather than that decision: a prediction skip is priced as a `bet_yes` at the implied
+    price and a spot skip as though the token had been held, so a skip on a favourite that lost reads
+    `-100.0`. `None` when the runner could not price it."""
     intent_met: bool | None = None
     luck_flag: Literal[
         "good_decision_bad_outcome",

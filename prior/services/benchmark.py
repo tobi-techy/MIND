@@ -41,6 +41,9 @@ def attribute(
     resolution: str | None,
     path: dict[str, float] | None = None,
     outcome_known: bool = True,
+    refused_by: str | None = None,
+    refusal_evidence: tuple[str, ...] = (),
+    screen_margins: dict[str, tuple[float, float]] | None = None,
 ) -> Attribution:
     benchmark_name: str | None = None
     benchmark_return: float | None = None
@@ -62,6 +65,7 @@ def attribute(
         if held is not None:
             excess = held - benchmark_return
     quality = None if excess is None else max(-1.0, min(1.0, excess / 100.0))
+    skipped = -benchmark_return if case.action == "skip" and benchmark_return is not None else None
     return Attribution(
         benchmark=benchmark_name,
         benchmark_return_pct=benchmark_return,
@@ -71,6 +75,10 @@ def attribute(
         intent_met=_intent_met(case, primary, entry=entry_price, path=path),
         luck_flag="unclear",
         decision_quality=quality,
+        refused_by=refused_by,
+        refusal_evidence=refusal_evidence,
+        counterfactual_pct=skipped,
+        screen_margins=screen_margins or {},
     )
 
 

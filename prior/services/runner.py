@@ -14,7 +14,7 @@ from prior.core.errors import PriorError
 from prior.core.models import CheckBack, CheckBackReading
 from prior.core.time import as_utc
 from prior.services.benchmark import SOL_MINT
-from prior.services.checkback import MAX_ATTEMPTS, RETRY_BACKOFF
+from prior.services.checkback import MAX_ATTEMPTS, RETRY_BACKOFF, refusal_at
 from prior.services.killswitch import pause_failing
 from prior.services.settle import NotSettleable, settle_from_readings
 from prior.store.ports import CaseStore
@@ -306,7 +306,9 @@ def _append_outcome(store: CaseStore, case_id: str, read_at: datetime | None = N
     )
     previous = store.latest_outcome(case_id)
     try:
-        outcome = settle_from_readings(case, readings, previous=previous)
+        outcome = settle_from_readings(
+            case, readings, previous=previous, refusal=refusal_at(store, case)
+        )
     except NotSettleable:
         return
     if outcome is None:

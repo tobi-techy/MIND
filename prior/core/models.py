@@ -101,6 +101,10 @@ class Attribution(PriorModel):
         "unclear",
     ] = "unclear"
     decision_quality: float | None = None
+    refused_by: str | None = None
+    refusal_evidence: tuple[str, ...] = ()
+    counterfactual_pct: float | None = None
+    screen_margins: dict[str, tuple[float, float]] = Field(default_factory=dict)
 
 
 class Outcome(PriorModel):

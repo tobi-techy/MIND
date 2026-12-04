@@ -1,15 +1,26 @@
-"""Schedule check-backs when a case is recorded. A skip gets the same set."""
+"""Schedule check-backs when a case is recorded. A skip gets the same set.
+
+It also names the refuser. A skip's blame is derived, never inferred from a label:
+`refusal_for` re-runs the deciding layers at `decided_at` over the memory that was
+visible then, so the store answers "which rule refused this" by name.
+"""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from hashlib import sha256
+from typing import TYPE_CHECKING, Any
 
+from prior.checklist.decision import THIN_LIQUIDITY_USD, TOO_NEW_HOURS
 from prior.core.errors import PriorError
-from prior.core.models import Case, CheckBack
-from prior.core.time import as_utc
+from prior.core.models import Case, CheckBack, RuleVersion
+from prior.core.time import VisibleAt, as_utc
+
+if TYPE_CHECKING:
+    from prior.store.ports import CaseStore
 
 TIMED_HORIZONS = {
     "1h": timedelta(hours=1),
@@ -112,3 +123,165 @@ def schedule_checkbacks(case: Case, horizons: Sequence[str] | None = None) -> tu
             )
         )
     return tuple(created)
+
+
+PREDICTION_BAND = (0.35, 0.65)
+_AUTHORITY = (
+    ("mint_authority_active", "mint_authority"),
+    ("freeze_authority_active", "freeze_authority"),
+)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Which layer refused a case, what it cited, and the screen maths it read.
+
+    `refused_by` is `<kind>:<name>`: `rule:R-history_points_7d-ge-143` for a memory
+    rule, `screen:thin_liquidity` for a checklist threshold, `neighbour:loss` for the
+    similar-case layer. A screen refusal also carries each threshold it applied with
+    the case's margin against it, in the fact's own units and negative when the case
+    failed that threshold, so a threshold can be swept from the record.
+    """
+
+    refused_by: str
+    evidence: tuple[str, ...] = ()
+    cited: tuple[str, ...] = ()
+    screen: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+    @property
+    def kind(self) -> str:
+        return self.refused_by.split(":", 1)[0]
+
+
+def refusal_for(case: Case, visible: VisibleAt) -> Refusal | None:
+    """The layer that refused this skip, in the order the decision runs them.
+
+    The checklist's hard declines run first, then the kind's own screen (the spot
+    checklist's soft thresholds), then recall's memory and neighbour layers, then
+    the prediction adapter's price gate. Nothing here reads an outcome: the blame
+    is what the memory visible at `decided_at` says, never what the trade did.
+    """
+
+    if case.action != "skip":
+        return None
+    facts = case.snapshot.facts
+    for fact, name in _AUTHORITY:
+        if facts.get(fact) is True:
+            return Refusal(f"screen:{name}", (), (f"{fact}=true",))
+    screened = _screened(facts)
+    if screened is not None:
+        return screened
+    memory, refused = _memory_refusal(case, visible)
+    if memory is not None or refused:
+        return memory
+    if case.kind == "prediction":
+        return _priced(case, facts)
+    return None
+
+
+def refusal_at(store: CaseStore, case: Case) -> Refusal | None:
+    """The refusal for one case, over the store as it stood at the decision."""
+
+    if case.action != "skip":
+        return None
+    clock = as_utc(case.decided_at)
+    visible = VisibleAt(
+        as_of=clock,
+        cases=store.cases(clock),
+        outcomes=(),
+        rule_versions=store.rule_versions(clock),
+        subjects=(),
+        pending_outcome_case_ids=frozenset(),
+    )
+    return refusal_for(case, visible)
+
+
+def _screened(facts: dict[str, Any]) -> Refusal | None:
+    liquidity = _number(facts.get("liquidity_usd"))
+    if liquidity is not None and liquidity < THIN_LIQUIDITY_USD:
+        threshold = float(THIN_LIQUIDITY_USD)
+        return Refusal(
+            "screen:thin_liquidity",
+            (),
+            (f"liquidity_usd={_shown(liquidity)}",),
+            {f"liquidity_usd>={threshold:g}": (threshold, liquidity - threshold)},
+        )
+    age = _number(facts.get("token_age_hours"))
+    if age is not None and age < TOO_NEW_HOURS:
+        threshold = float(TOO_NEW_HOURS)
+        return Refusal(
+            "screen:too_new",
+            (),
+            (f"token_age_hours={_shown(age)}",),
+            {f"token_age_hours>={threshold:g}": (threshold, age - threshold)},
+        )
+    return None
+
+
+def _memory_refusal(case: Case, visible: VisibleAt) -> tuple[Refusal | None, bool]:
+    """What recall refused it with, and whether recall refused it at all.
+
+    The second half is what keeps a memory refusal from being blamed on the price
+    gate when the memory that skipped it cannot be named: an unattributed skip
+    stays unattributed rather than taking a wrong name.
+    """
+
+    from prior.recall import recall
+
+    clock = as_utc(case.decided_at)
+    try:
+        result = recall(
+            visible,
+            case.snapshot,
+            clock,
+            agent_id=case.agent_id,
+            subject_id=case.subject_id,
+        )
+    except PriorError:
+        return None, False
+    if result.decision_hint != "skip":
+        return None, False
+    versions = {version.id: version for version in visible.rule_versions}
+    for view in (*result.rules, *result.playbooks):
+        effect = view.get("effect") or {}
+        if not view.get("matched") or effect.get("type") not in {"skip", "decline"}:
+            continue
+        version = versions.get(str(view.get("id")))
+        named = version.handle if version is not None else str(view.get("id"))
+        evidence = (version.id, *version.evidence) if version is not None else (str(view.get("id")),)
+        cited = (f"condition={view.get('condition')}",)
+        return Refusal(f"rule:{named}", evidence, cited), True
+    losing = tuple(
+        str(item["id"]) for item in result.similar_cases if item.get("label") == "loss"
+    )
+    if losing:
+        return Refusal("neighbour:loss", losing, (f"losses={len(losing)}",)), True
+    return None, True
+
+
+def _priced(case: Case, facts: dict[str, Any]) -> Refusal | None:
+    low, high = PREDICTION_BAND
+    price = _number(facts.get("yes_price_usd"))
+    if price is None or not 0 < price < 1:
+        return Refusal("screen:missing_price", (), (f"yes_price_usd={_shown(price)}",))
+    if low < price < high:
+        return Refusal(
+            "screen:prediction_price_band",
+            (),
+            (f"yes_price_usd={_shown(price)}", f"band={low}-{high}"),
+            {
+                f"yes_price_usd>={low:g}": (low, price - low),
+                f"yes_price_usd<={high:g}": (high, high - price),
+            },
+        )
+    return None
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _shown(value: float | None) -> str:
+    return "missing" if value is None else f"{value:.6g}"

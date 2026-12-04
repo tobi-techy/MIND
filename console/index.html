@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prior console</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="shell">
+      <div class="brand"><span class="mark">P</span> Prior console</div>
+
+      <header class="topbar">
+        <span class="health" id="health" title="GET /health">
+          <span class="dot" id="health-dot"></span>
+          <span id="health-text">checking</span>
+          <span class="stamp" id="health-stamp"></span>
+        </span>
+
+        <label for="agent-select">Agent
+          <select id="agent-select" title="The API key binds the agent; this switches between the keys you saved"></select>
+        </label>
+
+        <span class="health" title="env is bound to the API key the console is using">
+          <span class="chip" id="env-chip">env —</span>
+        </span>
+
+        <label for="asof">As of
+          <input id="asof" type="datetime-local" step="1" title="Rewinds every screen: sent as as_of on each request" />
+        </label>
+        <button class="btn-slim" id="asof-clear" type="button" title="Back to the live as_of">Now</button>
+        <span class="health"><span class="stamp mono" id="asof-sent">as_of —</span></span>
+
+        <label for="subject-filter">Subject
+          <select id="subject-filter" title="Applies to Cases and Memory"></select>
+        </label>
+
+        <span class="grow"></span>
+
+        <button class="btn-slim" id="search-open" type="button" title="Search cases and rule handles">
+          Search <span class="faint">⌘K</span>
+        </button>
+        <a class="btn-slim" href="#/settings" id="settings-link">Settings</a>
+      </header>
+
+      <nav class="side">
+        <a href="#/overview" data-nav="overview">Overview</a>
+        <a href="#/cases" data-nav="cases">Cases</a>
+        <a href="#/case" data-nav="case">Case</a>
+        <a href="#/memory" data-nav="memory">Memory</a>
+        <a href="#/subjects" data-nav="subjects">Subjects</a>
+        <a href="#/checkbacks" data-nav="checkbacks">Check-backs</a>
+        <a href="#/adapters" data-nav="adapters">Adapters</a>
+        <a href="#/keys" data-nav="keys">API keys</a>
+        <a href="#/recall" data-nav="recall">Recall</a>
+        <a href="#/settings" data-nav="settings">Settings</a>
+        <p class="nav-note">Every screen is a call to the Prior API. A dash means the response held no value.</p>
+      </nav>
+
+      <main id="view"></main>
+
+      <footer class="shell-foot">
+        <span>Data by Coingecko API</span>
+        <span class="mono" id="foot-target">—</span>
+      </footer>
+    </div>
+
+    <div id="palette" hidden>
+      <div class="panel">
+        <input id="palette-input" type="search" placeholder="Case ID, token symbol or rule handle" autocomplete="off" />
+        <div class="results" id="palette-results"></div>
+        <p class="hint">Enter opens the first hit · Esc closes · matches come from cases and rules</p>
+      </div>
+    </div>
+
+    <div id="toasts"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -324,7 +325,7 @@ class Store:
             return as_utc(datetime.fromisoformat(row["known_at"]))
         return None
 
-    def record_case(self, case: Case) -> Case:
+    def record_case(self, case: Case, *, horizons: Sequence[str] | None = None) -> Case:
         if case.snapshot.seen_at > case.decided_at:
             raise PriorError(
                 "time_order_violation",
@@ -371,7 +372,7 @@ class Store:
                     stored.known_at.isoformat(),
                 ),
             )
-            for item in schedule_checkbacks(stored):
+            for item in schedule_checkbacks(stored, horizons):
                 self._insert_checkback(item)
             if execution is not None:
                 self._insert_execution(execution)

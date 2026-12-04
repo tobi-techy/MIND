@@ -140,7 +140,7 @@ def _get(store: Store, request: Request, route: str, agent_id: str) -> JSONRespo
 def _post(store: Store, request: Request, route: str, key, body: dict[str, Any]) -> JSONResponse:
     idem = request.headers.get("idempotency-key")
     if idem:
-        cached = _cached(store, key.id, idem, body)
+        cached = _cached(store, key.id, idem, request.method, route, body)
         if cached is not None:
             return cached
     if route == "/cases":
@@ -165,7 +165,7 @@ def _post(store: Store, request: Request, route: str, key, body: dict[str, Any])
         store.remember_idempotency(
             key.id,
             idem,
-            _hash({"method": request.method, "route": route, "body": body}),
+            _fingerprint(request.method, route, body),
             response.status_code,
             response.body.decode(),
             datetime.now(timezone.utc),
@@ -446,14 +446,20 @@ def _limit(value: str | None) -> int:
     return min(parsed, 200)
 
 
-def _cached(store: Store, key_id: str, idem: str, body: dict[str, Any]) -> JSONResponse | None:
+def _cached(
+    store: Store, key_id: str, idem: str, method: str, route: str, body: dict[str, Any]
+) -> JSONResponse | None:
     found = store.idempotency(key_id, idem)
     if found is None:
         return None
     body_hash, status, payload = found
-    if body_hash != _hash(body):
+    if body_hash != _fingerprint(method, route, body):
         return _error(409, "conflict", "idempotency key was used with a different body")
     return JSONResponse(json.loads(payload), status_code=status)
+
+
+def _fingerprint(method: str, route: str, body: dict[str, Any]) -> str:
+    return _hash({"method": method, "route": route, "body": body})
 
 
 def _hash(body: dict[str, Any]) -> str:

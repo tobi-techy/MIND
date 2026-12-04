@@ -404,9 +404,12 @@ prior/checklist/  frozen checklist, formerly tracemind
 ## Tests
 
 ```bash
+pip install -e ".[dev]"
 python -m unittest discover -s tests -q
 python -m unittest discover -s prior -q
 ```
+
+The `dev` extra carries `httpx2`, which `fastapi.testclient` needs at import time: `prior.mcp.tests.test_api_parity` fails at import on a clean `pip install -e .` without it.
 
 What the important ones prove:
 

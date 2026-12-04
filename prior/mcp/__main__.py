@@ -1,22 +1,25 @@
-"""stdio entry point. `prior-mcp` and `python -m prior.mcp`."""
+"""Run the stdio server: python -m prior.mcp --db prior.db"""
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 
-from prior.mcp.server import SystemClock, build_server
+from prior.mcp.server import serve
 from prior.store import Store
 
 
-def main() -> None:
-    path = os.environ.get("PRIOR_DB")
-    if not path or not path.strip():
-        print("PRIOR_DB is required", file=sys.stderr)
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m prior.mcp")
+    parser.add_argument("--db", default=os.environ.get("PRIOR_DB"))
+    args = parser.parse_args(argv)
+    if not args.db:
+        print("PRIOR_DB or --db is required", file=sys.stderr)
         raise SystemExit(2)
-    store = Store(path)
+    store = Store(args.db)
     try:
-        build_server(store, SystemClock()).run(transport="stdio")
+        serve(store)
     finally:
         store.close()
 

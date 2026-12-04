@@ -1,5 +1,17 @@
-"""MCP-lite. Five tools over the same store and recall the API uses."""
+"""MCP-lite tools over the local store. A proposal is not a current rule."""
 
-from prior.mcp.server import TOOL_NAMES, build_server
+from prior.mcp.tools import (
+    prior_get_rule,
+    prior_list_cases,
+    prior_propose_rule,
+    prior_recall,
+    prior_record_case,
+)
 
-__all__ = ["TOOL_NAMES", "build_server"]
+__all__ = [
+    "prior_get_rule",
+    "prior_list_cases",
+    "prior_propose_rule",
+    "prior_recall",
+    "prior_record_case",
+]

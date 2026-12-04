@@ -11,10 +11,13 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from prior.core.errors import PriorError as StoreError
 from prior.core.models import Case, EvalSummary
+from prior.core.time import as_utc
 from prior.sdk import Prior
 from prior.sdk.errors import PriorError
 from prior.sdk.models import CasePage, CaseView, LeakTestReport, RecallResult, ReplayAudit
+from prior.sdk.time import parse_cutoff
 
 _DEFAULT_BASE = "https://api.prior.dev/v1"
 
@@ -22,6 +25,8 @@ _DEFAULT_BASE = "https://api.prior.dev/v1"
 def main(argv: list[str] | None = None, *, client: Prior | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command in {"keys", "serve", "worker"}:
+        return _runtime(args)
     try:
         prior = client if client is not None else _client(args)
     except PriorError as exc:
@@ -131,7 +136,177 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--once", action="store_true", help="one pass; this is the default")
     watch = check_sub.add_parser("watch", parents=[common], help="read due check-backs every minute")
     watch.add_argument("--interval", type=int, default=60)
+
+    keys = sub.add_parser("keys", help="issue, list or revoke API keys")
+    keys_sub = keys.add_subparsers(dest="keys_command", required=True)
+    create = keys_sub.add_parser("create", parents=[common], help="issue a key; the token is printed once")
+    create.add_argument("--name", required=True, help="what the key is for")
+    create.add_argument("--scopes", default="read", help="comma-separated: record, recall, read, admin")
+    create.add_argument("--env", default="test", choices=["test", "live"])
+    listed = keys_sub.add_parser("list", parents=[common], help="list keys, never their tokens")
+    listed.add_argument("--as-of", help="ISO-8601 cutoff, or a UTC date")
+    revoke = keys_sub.add_parser("revoke", parents=[common], help="revoke one key")
+    revoke.add_argument("key_id")
+
+    serve = sub.add_parser("serve", parents=[common], help="serve the REST API over a local store")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+
+    worker = sub.add_parser("worker", parents=[common], help="settle due check-backs and distill, on a cadence")
+    worker.add_argument("--once", action="store_true", help="one pass, then exit")
+    worker.add_argument("--interval", type=int, default=60, help="seconds between check-back passes")
+    worker.add_argument("--distill-interval", type=int, default=900, help="seconds between distillation passes")
+    worker.add_argument("--live", action="store_true", help="record from the demo feed before settling")
     return parser
+
+
+def _runtime(args: argparse.Namespace) -> int:
+    if args.command == "keys":
+        return _keys(args)
+    if args.command == "serve":
+        return _serve(args)
+    return _worker(args)
+
+
+def _keys(args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
+    from prior.services.bootstrap import open_store
+
+    if not args.db:
+        print("pass --db; keys live in the store", file=sys.stderr)
+        return 2
+    try:
+        store = open_store(args.db)
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
+        now = datetime.now(timezone.utc)
+        if args.keys_command == "create":
+            if not args.agent:
+                print("pass --agent (or set PRIOR_AGENT_ID); a key is scoped to one agent", file=sys.stderr)
+                return 2
+            scopes = tuple(scope.strip() for scope in args.scopes.split(",") if scope.strip())
+            created, secret = store.issue_key(
+                name=args.name,
+                env=args.env,
+                scopes=scopes,
+                agent_id=args.agent,
+                synthetic=False,
+                now=now,
+            )
+            if args.json:
+                payload = created.model_dump(mode="json")
+                payload["token"] = secret
+                print(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                print(f"key\t{created.id}")
+                print(f"name\t{created.name}")
+                print(f"env\t{created.env}")
+                print(f"scopes\t{','.join(created.scopes)}")
+                print(f"agent\t{created.agent_id}")
+                print(f"token\t{secret}")
+                print("that token is shown once; the store keeps only its hash", file=sys.stderr)
+            return 0
+        if args.keys_command == "list":
+            cutoff = as_utc(parse_cutoff(args.as_of)) if args.as_of else now
+            items = tuple(
+                item for item in store.list_keys(cutoff) if args.agent is None or item.agent_id == args.agent
+            )
+            if args.json:
+                print(json.dumps([item.model_dump(mode="json") for item in items], indent=2, sort_keys=True))
+                return 0
+            if not items:
+                print("no keys")
+                return 0
+            for item in items:
+                state = "revoked" if item.revoked_at else "active"
+                print("\t".join([item.id, item.name, item.env, ",".join(item.scopes), item.agent_id, state]))
+            return 0
+        _emit(store.revoke_key(args.key_id, now), json_out=args.json, human=_key_line)
+        return 0
+    except (StoreError, ValidationError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        store.close()
+
+
+def _key_line(key: Any) -> None:
+    print(f"key\t{key.id}")
+    print(f"name\t{key.name}")
+    print(f"revoked_at\t{key.revoked_at.isoformat().replace('+00:00', 'Z') if key.revoked_at else '-'}")
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from prior.api.app import create_app
+    from prior.services.bootstrap import open_store
+
+    if not args.db:
+        print("pass --db; this command serves a local store", file=sys.stderr)
+        return 2
+    try:
+        store = open_store(args.db)
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
+        uvicorn.run(create_app(store), host=args.host, port=args.port, log_level="info")
+    finally:
+        store.close()
+    return 0
+
+
+def _worker(args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
+    from prior.services.bootstrap import open_store
+    from prior.services.worker import (
+        Stages,
+        coingecko_stage,
+        demo_live_stage,
+        distill_stage,
+        run_once,
+        watch,
+    )
+
+    if not args.db:
+        print("pass --db; the worker owns a local store", file=sys.stderr)
+        return 2
+    try:
+        checkbacks = demo_live_stage(db_path=args.db) if args.live else coingecko_stage()
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
+        store = open_store(args.db)
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    stages = Stages(checkbacks=checkbacks, distill=distill_stage())
+    try:
+        if args.once:
+            outcome = run_once(store, now=datetime.now(timezone.utc), stages=stages)
+            print(json.dumps(outcome.as_dict(), indent=2, sort_keys=True) if args.json else outcome.report())
+            return 0
+        watch(
+            store,
+            stages=stages,
+            interval=args.interval,
+            distill_interval=args.distill_interval,
+            on_tick=lambda outcome: print(
+                json.dumps(outcome.as_dict(), sort_keys=True) if args.json else outcome.report()
+            ),
+        )
+        return 0
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        store.close()
 
 
 def _checkbacks(args: argparse.Namespace) -> int:

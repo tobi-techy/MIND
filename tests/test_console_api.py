@@ -265,7 +265,21 @@ class ConsoleApiTests(unittest.TestCase):
     def test_health_is_public_and_cors_preflight(self) -> None:
         status, body = _call(self.base, "/health")
         self.assertEqual(status, 200)
-        self.assertEqual(set(body), {"status", "version", "as_of"})
+        self.assertEqual(
+            set(body),
+            {
+                "status",
+                "version",
+                "as_of",
+                "last_checkback_at",
+                "last_distill_at",
+                "due",
+                "deferred",
+                "failed",
+            },
+        )
+        self.assertIsNone(body["last_checkback_at"])
+        self.assertIsNone(body["due"])
         self.assertEqual(body["status"], "ok")
 
         status, body = _call(self.base, "/overview")

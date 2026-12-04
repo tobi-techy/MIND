@@ -14,6 +14,7 @@ from scripts.demo.report import (
     DELTA_METRIC,
     DELTA_NULL_REASON,
     ArmCounts,
+    PoolCounts,
     as_dict,
     collect,
     render,
@@ -99,6 +100,30 @@ class NumberTests(unittest.TestCase):
         )
         self.assertIn(f"reason\tag_memecoin\t{DELTA_NULL_REASON}", self.text)
 
+    def test_the_pool_says_how_much_of_it_carries_an_outcome(self):
+        (pool,) = self.numbers.pools
+        self.assertEqual(
+            pool,
+            PoolCounts(
+                agent_id="ag_memecoin",
+                cases=2,
+                attributed=0,
+                known=0,
+                skipped=(("no_memory", 0), ("prior", 0)),
+            ),
+            "a case with no settled outcome cannot enter a mean, and the row says so",
+        )
+        self.assertEqual(pool.dropped, 2, "both cases of the fixture pair lack a settled outcome")
+
+    def test_render_prints_the_pool_beside_the_mean_it_feeds(self):
+        lines = self.text.split("\n")
+        delta = next(index for index, line in enumerate(lines) if line.startswith("delta\t"))
+        self.assertEqual(
+            lines[delta + 2],
+            "pool\tag_memecoin\tattributed\t0\tof\t2\tknown_token_outcomes\t0\tdropped_no_outcome\t2"
+            "\tskips_no_memory\t0\tskips_prior\t0",
+        )
+
     def test_render_prints_the_absent_agent_with_its_reason(self):
         self.assertIn("absent\tag_prediction\t", self.text)
         self.assertIn("PR #16", self.text)
@@ -118,5 +143,9 @@ class NumberTests(unittest.TestCase):
         self.assertEqual(delta["metric"], DELTA_METRIC)
         self.assertIsNone(delta["delta"])
         self.assertIsNone(delta["ci"])
+        self.assertEqual(payload["pools"][0]["attributed"], 0)
+        self.assertEqual(payload["pools"][0]["known_token_outcomes"], 0)
+        self.assertEqual(payload["pools"][0]["dropped_no_outcome"], 2)
+        self.assertEqual(payload["pools"][0]["skips"], {"no_memory": 0, "prior": 0})
         self.assertEqual(payload["absent"][0]["id"], "ag_prediction")
 

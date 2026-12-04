@@ -282,9 +282,9 @@ class HostedTickTests(unittest.TestCase):
         self.assertEqual(len(result.mcp_trace_ids), 4)
 
         hosted_id, baseline_id = result.spot_cases
-        self.assertEqual(baseline_id, case_id(BASELINE_ARM, MINT))
         hosted = self.store.decision_record(hosted_id)
         baseline = self.store.decision_record(baseline_id)
+        self.assertEqual(baseline_id, case_id(BASELINE_ARM, MINT, stamp=baseline.decided_at))
         self.assertEqual(hosted.agent_id, MEMECOIN_AGENT)
         self.assertEqual(hosted.kind, "spot")
         self.assertIsNotNone(hosted.recalled)

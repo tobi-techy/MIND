@@ -352,6 +352,123 @@ class EvalGateTests(unittest.TestCase):
         self.assertIn("pass --db and --agent", no_agent_err)
 
 
+def taken(case_id: str, when, *, excess: float):
+    """A case the recorder took, priced from its own realized outcome."""
+
+    item = case(case_id, when, facts={"price_usd": 1})
+    record = outcome(case_id, when + timedelta(minutes=30), label="win" if excess >= 0 else "loss")
+    return item, record.model_copy(
+        update={
+            "pnl_usd": excess,
+            "attribution": Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=1.0,
+                excess_return_pct=excess,
+                decision_return_pct=excess,
+            ),
+        }
+    )
+
+
+def counterfactual(case_id: str, when, *, benchmark_return_pct: float, facts: dict | None = None):
+    """A case the recorder skipped, carrying only what the implied side would have returned."""
+
+    item = case(case_id, when, action="skip", facts=facts or {"price_usd": 1})
+    record = outcome(case_id, when + timedelta(minutes=30), label="runner_missed")
+    return item, record.model_copy(
+        update={
+            "pnl_usd": 0.0,
+            "attribution": Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=benchmark_return_pct,
+                excess_return_pct=-benchmark_return_pct,
+                decision_return_pct=None,
+            ),
+        }
+    )
+
+
+def unpriced(case_id: str, when):
+    """A case with no attribution: the store cannot price it either way."""
+
+    item = case(case_id, when, facts={"price_usd": 1})
+    record = outcome(case_id, when + timedelta(minutes=30), label="win").model_copy(
+        update={"pnl_usd": None, "pnl_pct": None, "price_path": {}, "attribution": None}
+    )
+    return item, record
+
+
+class TakenPositionTests(unittest.TestCase):
+    """An excess enters the proceeded mean only when the decision being evaluated took the position."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "prior.db"
+
+    def _store(self, pairs, name: str = "") -> Store:
+        store = Store(Path(self.path.parent) / f"{name or 'one'}.db")
+        self.addCleanup(store.close)
+        for item, record in pairs:
+            store.record_case(item)
+            store.record_outcome(record)
+        return store
+
+    def _tick_book(self, pairs) -> dict:
+        """The 11:02Z shape: eight proceeded at excess 0, four skips carrying +100, +100, -58.7302, -61.2903."""
+
+        return walk_forward(self._store(pairs), now=AS_OF, agent_id=AGENT, seed=0).arms[0].metrics
+
+    def test_the_tick_book_does_not_price_a_skip_as_a_trade(self) -> None:
+        pairs = [taken(f"under_{index}", WHEN + timedelta(hours=index), excess=0.0) for index in range(8)]
+        pairs += [
+            counterfactual(f"skip_{index}", WHEN + timedelta(hours=8 + index), benchmark_return_pct=benchmark)
+            for index, benchmark in enumerate((-100.0, -100.0, 58.7302, 61.2903))
+        ]
+        metrics = self._tick_book(pairs)
+        self.assertEqual(metrics["cases"], 12)
+        self.assertEqual(metrics["unpriced_proceed_count"], 4)
+        self.assertEqual(metrics["mean_excess_when_proceed"], 0.0)
+        self.assertEqual(metrics["total_excess_pct"], 0.0)
+        self.assertEqual(metrics["win_rate"], 0.0)
+
+    def test_a_skip_changes_no_proceeded_figure(self) -> None:
+        under = [taken(f"under_{index}", WHEN + timedelta(hours=index), excess=float(index)) for index in range(8)]
+        with_skips = under + [
+            counterfactual(f"skip_{index}", WHEN + timedelta(hours=8 + index), benchmark_return_pct=benchmark)
+            for index, benchmark in enumerate((-100.0, -100.0, 58.7302, 61.2903))
+        ]
+        alone = walk_forward(self._store(under, "alone"), now=AS_OF, agent_id=AGENT, seed=0).arms[0].metrics
+        joined = walk_forward(self._store(with_skips, "joined"), now=AS_OF, agent_id=AGENT, seed=0).arms[0].metrics
+        for name in ("mean_excess_when_proceed", "total_excess_pct", "win_rate"):
+            self.assertEqual(joined[name], alone[name])
+        self.assertEqual(joined["unpriced_proceed_count"] - alone["unpriced_proceed_count"], 4)
+
+    def test_an_unpriced_proceed_leaves_the_mean_null_and_is_counted(self) -> None:
+        metrics = walk_forward(
+            self._store([unpriced("case_unpriced", WHEN)]), now=AS_OF, agent_id=AGENT, seed=0
+        ).arms[0].metrics
+        self.assertEqual(metrics["cases"], 1)
+        self.assertEqual(metrics["unpriced_proceed_count"], 1)
+        self.assertIsNone(metrics["mean_excess_when_proceed"])
+        self.assertIsNone(metrics["total_excess_pct"])
+
+    def test_losses_avoided_and_good_trades_missed_still_read_the_skips(self) -> None:
+        thin = {"price_usd": 1, "liquidity_usd": 1000}
+        pairs = [taken(f"under_{index}", WHEN + timedelta(hours=index), excess=0.0) for index in range(8)]
+        pairs += [
+            counterfactual(
+                f"skip_{index}", WHEN + timedelta(hours=8 + index), benchmark_return_pct=benchmark, facts=thin
+            )
+            for index, benchmark in enumerate((-100.0, -100.0, 58.7302, 61.2903))
+        ]
+        metrics = self._tick_book(pairs)
+        self.assertEqual(metrics["skip_count"], 4)
+        self.assertEqual(metrics["unpriced_proceed_count"], 0)
+        self.assertAlmostEqual(metrics["losses_avoided_pct"], (58.7302 + 61.2903) / 2.0)
+        self.assertEqual(metrics["good_trades_missed_count"], 2)
+
+
 class NoiseInductionTests(unittest.TestCase):
     def test_a_pure_noise_book_barely_proposes_any_rule(self) -> None:
         total = 0

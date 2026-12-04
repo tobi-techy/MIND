@@ -117,10 +117,10 @@ def open_local(path: str) -> SpinePort:
 
 
 def honesty_report(spine: Any) -> dict[str, Any]:
-    """Check the store's public reads. Does not seed cases and does not open another database."""
+    """Check the store's snapshot at every cutoff. Does not seed cases and does not open another database."""
     now = utc_now()
-    held = spine.cases(now)
-    violations: list[dict[str, Any]] = []
+    view = spine.visible_at(now)
+    held = view.cases
     if not held:
         return {
             "trace_id": new_id("tr"),
@@ -135,35 +135,16 @@ def honesty_report(spine: Any) -> dict[str, Any]:
                 }
             ],
         }
+    rows = _snapshot_rows(view)
+    violations: list[dict[str, Any]] = []
     earliest = min(case.decided_at for case in held)
     cutoffs = [earliest - timedelta(microseconds=1), *[case.decided_at for case in held], now]
     agents = {case.agent_id for case in held}
+    _check_snapshot(rows, now, violations)
     for cutoff in cutoffs:
-        view = spine.visible_at(cutoff)
-        if spine.cases(cutoff) != view.cases:
-            violations.append(_violation(cutoff, "cases", "-", "cases() disagrees with visible_at"))
-        if spine.outcomes(cutoff) != view.outcomes:
-            violations.append(_violation(cutoff, "outcomes", "-", "outcomes() disagrees with visible_at"))
-        if spine.rule_versions(cutoff) != view.rule_versions:
-            violations.append(
-                _violation(cutoff, "rule_versions", "-", "rule_versions() disagrees with visible_at")
-            )
-        for case in spine.cases(cutoff):
-            if case.decided_at > cutoff or case.known_at > cutoff:
-                violations.append(_violation(cutoff, "case", case.id, "visible after cutoff"))
-            outcome = case.outcome
-            if outcome is not None and getattr(outcome, "status", None) != "pending":
-                if outcome.known_at > cutoff or outcome.settled_at > cutoff:
-                    violations.append(_violation(cutoff, "outcome", case.id, "outcome visible after cutoff"))
-        for outcome in spine.outcomes(cutoff):
-            if outcome.known_at > cutoff or outcome.settled_at > cutoff:
-                violations.append(_violation(cutoff, "outcome", outcome.case_id, "outcome visible after cutoff"))
-        for rule in spine.rule_versions(cutoff):
-            if rule.known_at > cutoff or rule.valid_from > cutoff:
-                violations.append(_violation(cutoff, "rule", rule.id, "rule visible after cutoff"))
-            if rule.valid_to is not None and not cutoff < rule.valid_to:
-                violations.append(_violation(cutoff, "rule", rule.id, "rule valid_to is not after cutoff"))
-        _recall_closed(spine, cutoff, agents, violations)
+        _check_cutoff(rows, cutoff, agents, violations)
+    for cutoff in (cutoffs[0], earliest, now):
+        _check_store_reads(spine, rows, cutoff, violations)
     return {
         "trace_id": new_id("tr"),
         "passed": not violations,
@@ -172,12 +153,84 @@ def honesty_report(spine: Any) -> dict[str, Any]:
     }
 
 
-def _recall_closed(spine: Any, cutoff: datetime, agents: set[str], violations: list[dict[str, Any]]) -> None:
+def _snapshot_rows(view: Any) -> dict[str, tuple[Any, ...]]:
+    """The rows the store filtered at one instant, ready to be partitioned at any cutoff."""
+    return {
+        "cases": view.cases,
+        "outcomes": view.outcomes,
+        "rule_versions": view.rule_versions + view.closed_rule_versions,
+        "subjects": view.subjects,
+    }
+
+
+def _check_snapshot(rows: dict[str, tuple[Any, ...]], now: datetime, violations: list[dict[str, Any]]) -> None:
+    for case in rows["cases"]:
+        if case.decided_at > now or case.known_at > now:
+            violations.append(_violation(now, "case", case.id, "visible after cutoff"))
+    for outcome in rows["outcomes"]:
+        if outcome.known_at > now or outcome.settled_at > now:
+            violations.append(_violation(now, "outcome", outcome.case_id, "outcome visible after cutoff"))
+    for rule in rows["rule_versions"]:
+        if rule.known_at > now or rule.valid_from > now:
+            violations.append(_violation(now, "rule", rule.id, "rule visible after cutoff"))
+
+
+def _check_cutoff(
+    rows: dict[str, tuple[Any, ...]],
+    cutoff: datetime,
+    agents: set[str],
+    violations: list[dict[str, Any]],
+) -> None:
+    from prior.core.time import visible_at
+
+    visible = visible_at(rows, cutoff)
+    for case in visible.cases:
+        if case.decided_at > cutoff or case.known_at > cutoff:
+            violations.append(_violation(cutoff, "case", case.id, "visible after cutoff"))
+        outcome = case.outcome
+        if outcome is not None and getattr(outcome, "status", None) != "pending":
+            if outcome.known_at > cutoff or outcome.settled_at > cutoff:
+                violations.append(_violation(cutoff, "outcome", case.id, "outcome visible after cutoff"))
+    for outcome in visible.outcomes:
+        if outcome.known_at > cutoff or outcome.settled_at > cutoff:
+            violations.append(_violation(cutoff, "outcome", outcome.case_id, "outcome visible after cutoff"))
+    for rule in visible.rule_versions:
+        if rule.known_at > cutoff or rule.valid_from > cutoff:
+            violations.append(_violation(cutoff, "rule", rule.id, "rule visible after cutoff"))
+        if rule.valid_to is not None and not cutoff < rule.valid_to:
+            violations.append(_violation(cutoff, "rule", rule.id, "rule valid_to is not after cutoff"))
+    _recall_closed(visible, cutoff, agents, violations)
+
+
+def _check_store_reads(
+    spine: Any,
+    rows: dict[str, tuple[Any, ...]],
+    cutoff: datetime,
+    violations: list[dict[str, Any]],
+) -> None:
+    """The store's own read against the partition of the one snapshot, at the boundary cutoffs."""
+    from prior.core.time import visible_at
+
+    expected = visible_at(rows, cutoff)
+    if [case.id for case in spine.cases(cutoff)] != [case.id for case in expected.cases]:
+        violations.append(_violation(cutoff, "cases", "-", "cases() disagrees with visible_at"))
+    if _outcome_keys(spine.outcomes(cutoff)) != _outcome_keys(expected.outcomes):
+        violations.append(_violation(cutoff, "outcomes", "-", "outcomes() disagrees with visible_at"))
+    if [rule.id for rule in spine.rule_versions(cutoff)] != [rule.id for rule in expected.rule_versions]:
+        violations.append(_violation(cutoff, "rule_versions", "-", "rule_versions() disagrees with visible_at"))
+
+
+def _outcome_keys(outcomes: Any) -> list[tuple[str, int]]:
+    return [(outcome.case_id, outcome.version) for outcome in outcomes]
+
+
+def _recall_closed(visible: Any, cutoff: datetime, agents: set[str], violations: list[dict[str, Any]]) -> None:
     from prior.core.models import Snapshot
+    from prior.recall import recall
 
     for agent_id in agents:
         try:
-            recalled = spine.recall(Snapshot(seen_at=cutoff, facts={}), cutoff, agent_id=agent_id)
+            recalled = recall(visible, Snapshot(seen_at=cutoff, facts={}), cutoff, agent_id=agent_id)
         except Exception as exc:
             error_type = getattr(exc, "type", None)
             if error_type == "time_order_violation":

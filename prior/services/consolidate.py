@@ -154,9 +154,10 @@ def _too_cautious(rule: RuleVersion, cases: tuple[Case, ...], clock: datetime) -
             continue
         if not any(item.id == rule.id and item.matched for item in case.recalled.retrieved):
             continue
+        excess = _excess(case)
         if _label(case) == "runner_missed":
             missed += 1
-        elif _label(case) == "dump_avoided":
+        elif _label(case) == "dump_avoided" and excess is not None and excess <= 0:
             saved += 1
     if missed <= saved:
         return None

@@ -85,7 +85,19 @@ def consolidate(
     if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
         under_ids = {case.id for case in under}
         evidence = tuple(case for case in considered if case.id in under_ids)
-        gate.consider(condition, text=writer(condition, evidence), evidence=evidence, handle="R-evidence")
+        fired = tuple(
+            case
+            for case in considered
+            if case.action != "skip" and matches(condition, case.snapshot.facts, case.decided_at)
+        )
+        gate.consider(
+            condition,
+            text=writer(condition, evidence),
+            evidence=evidence,
+            handle="R-evidence",
+            fired=fired,
+            undoings=sum(1 for case in fired if _lost_money(case)),
+        )
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
             continue

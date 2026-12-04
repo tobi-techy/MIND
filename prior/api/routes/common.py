@@ -1,0 +1,331 @@
+"""Shared request plumbing for the console routes: auth, scopes, bodies, paging, JSON."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Mapping
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from prior.core.errors import PriorError
+from prior.core.models import ApiKey, Case, MemoryItem, Outcome, RuleChange, RuleVersion
+from prior.core.time import as_utc, format_utc
+from prior.sdk.models import new_id
+from prior.sdk.time import parse_cutoff
+from prior.store.sqlite import Store
+
+Handler = Callable[..., JSONResponse | StreamingResponse]
+
+WINDOWS: dict[str, timedelta] = {
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+    "30d": timedelta(days=30),
+}
+
+POSITIVE_LABELS = frozenset({"win", "resolved_yes"})
+
+
+@dataclass(frozen=True)
+class Context:
+    store: Store
+    key: ApiKey
+    body: dict[str, Any]
+    query: Mapping[str, str]
+    started: float
+
+    @property
+    def agent_id(self) -> str:
+        return self.key.agent_id
+
+
+def include_routes(app) -> None:
+    from prior.api.routes import (
+        adapters,
+        cases,
+        checkbacks,
+        evals,
+        health,
+        keys,
+        memory,
+        overview,
+        recall,
+        rules,
+        subjects,
+        usage,
+    )
+
+    modules = (
+        health,
+        overview,
+        usage,
+        adapters,
+        subjects,
+        rules,
+        memory,
+        cases,
+        checkbacks,
+        recall,
+        keys,
+        evals,
+    )
+    for module in modules:
+        for path, method, scope, handler in module.ROUTES:
+            register(app, path, method, scope, handler)
+
+
+def register(app, path: str, method: str, scope: str, handler: Handler) -> None:
+    for prefix in ("", "/v1"):
+        for suffix in ("", "/") if path != "/" else ("",):
+            full = f"{prefix}{path}{suffix}" or "/"
+            app.add_api_route(full, _endpoint(app.state.store, path, method, scope, handler), methods=[method])
+
+
+def _endpoint(store: Store, route: str, method: str, scope: str, handler: Handler):
+    if scope == "public":
+
+        async def public(request: Request):
+            context = Context(store=store, key=None, body={}, query=request.query_params, started=time.perf_counter())
+            return handler(context, **request.path_params)
+
+        return public
+    if method == "POST":
+
+        async def post(request: Request):
+            started = time.perf_counter()
+            body = _parse_body(await request.body())
+            context = _context(store, request, scope, body, started)
+            idempotency = request.headers.get("idempotency-key")
+            if idempotency and route != "/keys":
+                cached = _cached(context, idempotency, method, route, body)
+                if cached is not None:
+                    return cached
+            response = handler(context, **request.path_params)
+            if isinstance(response, StreamingResponse):
+                _record_call(context, request, response)
+                return response
+            _record_call(context, request, response)
+            if idempotency and route != "/keys" and response.status_code < 500:
+                store.remember_idempotency(
+                    context.key.id,
+                    idempotency,
+                    _fingerprint(method, route, body),
+                    response.status_code,
+                    response.body.decode(),
+                    datetime.now(timezone.utc),
+                )
+            return response
+
+        return post
+
+    async def get(request: Request):
+        started = time.perf_counter()
+        context = _context(store, request, scope, {}, started)
+        response = handler(context, **request.path_params)
+        _record_call(context, request, response)
+        return response
+
+    return get
+
+
+def _parse_body(raw: bytes) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise PriorError("invalid_request", "body is not JSON") from exc
+    if not isinstance(loaded, dict):
+        raise PriorError("invalid_request", "body must be an object")
+    return loaded
+
+
+def _context(store: Store, request: Request, scope: str, body: dict[str, Any], started: float) -> Context:
+    header = request.headers.get("authorization", "")
+    key = None
+    if header.lower().startswith("bearer "):
+        key = store.authenticate(header.split(" ", 1)[1].strip())
+    if key is None or key.revoked_at is not None:
+        raise PriorError("unauthorized", "missing or revoked key")
+    if scope not in key.scopes and "admin" not in key.scopes:
+        raise PriorError("forbidden_scope", f"{scope} scope is required")
+    return Context(store=store, key=key, body=body, query=request.query_params, started=started)
+
+
+def _record_call(context: Context, request: Request, response: JSONResponse | StreamingResponse) -> None:
+    context.store.record_api_call(
+        key_id=context.key.id,
+        agent_id=context.key.agent_id,
+        method=request.method,
+        path=request.url.path,
+        status=response.status_code,
+        now=datetime.now(timezone.utc),
+    )
+
+
+def _cached(context: Context, idempotency: str, method: str, route: str, body: dict[str, Any]):
+    found = context.store.idempotency(context.key.id, idempotency)
+    if found is None:
+        return None
+    body_hash, status, payload = found
+    if body_hash != _fingerprint(method, route, body):
+        raise PriorError("conflict", "idempotency key was used with a different body")
+    return JSONResponse(json.loads(payload), status_code=status)
+
+
+def _fingerprint(method: str, route: str, body: dict[str, Any]) -> str:
+    return _hash({"method": method, "route": route, "body": body})
+
+
+def _hash(body: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def as_of(query: Mapping[str, str]) -> datetime:
+    value = query.get("as_of")
+    if value is None:
+        return datetime.now(timezone.utc)
+    return as_utc(parse_cutoff(value))
+
+
+def window(query: Mapping[str, str]) -> tuple[str, timedelta]:
+    name = query.get("window") or "7d"
+    if name not in WINDOWS:
+        raise PriorError("invalid_request", "window must be 24h, 7d or 30d", field="window")
+    return name, WINDOWS[name]
+
+
+def limit(query: Mapping[str, str]) -> int:
+    value = query.get("limit")
+    if value is None:
+        return 50
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise PriorError("invalid_request", "limit must be an integer", field="limit") from exc
+    if parsed < 1:
+        raise PriorError("invalid_request", "limit must be positive", field="limit")
+    return min(parsed, 200)
+
+
+def page(rows: list[dict[str, Any]], size: int, cursor: str | None) -> JSONResponse:
+    start = 0
+    if cursor:
+        ids = [row.get("id") for row in rows]
+        if cursor not in ids:
+            raise PriorError("invalid_request", "cursor is not in this list", field="cursor")
+        start = ids.index(cursor) + 1
+    window_rows = rows[start : start + size]
+    next_cursor = window_rows[-1].get("id") if len(rows) > start + size else None
+    return JSONResponse({"items": window_rows, "next_cursor": next_cursor, "trace_id": new_id("tr")})
+
+
+def error(status: int, error_type: str, message: str, field: str | None = None) -> JSONResponse:
+    payload: dict[str, Any] = {"type": error_type, "message": message}
+    if field:
+        payload["field"] = field
+    return JSONResponse({"error": payload}, status_code=status)
+
+
+def case_out(case: Case) -> dict[str, Any]:
+    dumped = case.model_dump(mode="json")
+    recalled = dumped.get("recalled") or {}
+    dumped["trace_id"] = recalled.get("trace_id") or f"tr_{case.id}"
+    return dumped
+
+
+def memory_item(rule: RuleVersion) -> dict[str, Any]:
+    return MemoryItem(
+        id=rule.id,
+        handle=rule.handle,
+        agent_id=rule.agent_id,
+        kind=rule.kind,
+        version=rule.version,
+        status=rule.status,
+        text=rule.text,
+        known_at=rule.known_at,
+        valid_from=rule.valid_from,
+        valid_to=rule.valid_to,
+        subject_id=rule.subject_id,
+        evidence=rule.evidence,
+        synthetic=rule.synthetic,
+    ).model_dump(mode="json")
+
+
+def memory_matches(rule: RuleVersion, query: Mapping[str, str]) -> bool:
+    if query.get("rule_id") and rule.rule_id != query.get("rule_id") and rule.id != query.get("rule_id"):
+        return False
+    if query.get("kind") and rule.kind != query.get("kind"):
+        return False
+    if query.get("status") and rule.status != query.get("status"):
+        return False
+    if query.get("subject") and rule.subject_id != query.get("subject"):
+        return False
+    if query.get("scope") == "agent" and rule.subject_id is not None:
+        return False
+    if query.get("scope") == "subject" and rule.subject_id is None:
+        return False
+    return True
+
+
+def saved_usd(outcome) -> float:
+    if outcome is None or outcome.status == "pending" or outcome.label != "dump_avoided":
+        return 0.0
+    amount = outcome.counterfactual_pnl_usd
+    if amount is None:
+        amount = outcome.pnl_usd
+    return max(0.0, -(amount or 0.0))
+
+
+def missed_usd(outcome) -> float:
+    if outcome is None or outcome.status == "pending" or outcome.label != "runner_missed":
+        return 0.0
+    amount = outcome.counterfactual_pnl_usd
+    if amount is None:
+        amount = outcome.pnl_usd
+    return max(0.0, amount or 0.0)
+
+
+def settled(outcome) -> bool:
+    return outcome is not None and outcome.status != "pending"
+
+
+def change_view(change: RuleChange) -> dict[str, Any]:
+    return {"change": change.change, "at": format_utc(change.at)}
+
+
+def sse_response(events: list[dict[str, Any]], headers: Mapping[str, str] | None = None) -> StreamingResponse:
+    merged = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    merged.update(headers or {})
+
+    def lines():
+        for event in events:
+            yield f"data: {json.dumps(event, default=str)}\n\n"
+
+    return StreamingResponse(
+        lines(),
+        media_type="text/event-stream",
+        headers=merged,
+    )
+
+
+def step(name: str, status: str, ms: float, detail: str) -> dict[str, Any]:
+    return {"step": name, "status": status, "ms": round(ms, 3), "detail": detail}
+
+
+def wants_stream(query: Mapping[str, str]) -> bool:
+    value = query.get("stream")
+    return value is not None and value.lower() in {"1", "true", "yes"}
+
+
+def outcomes_by_case(store: Store, cutoff: datetime) -> dict[str, Outcome]:
+    latest: dict[str, Outcome] = {}
+    for outcome in store.outcomes(cutoff):
+        found = latest.get(outcome.case_id)
+        if found is None or outcome.version > found.version:
+            latest[outcome.case_id] = outcome
+    return latest

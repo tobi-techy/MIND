@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -115,6 +116,15 @@ CREATE TABLE IF NOT EXISTS case_warnings (
     known_at TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS api_calls (
+    id TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    known_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cases_seen (id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes_seen (
     case_id TEXT NOT NULL,
@@ -146,7 +156,20 @@ _APPEND_ONLY = (
     ("revocations_no_delete", "api_key_revocations", "DELETE"),
     ("evals_no_update", "eval_reports", "UPDATE"),
     ("evals_no_delete", "eval_reports", "DELETE"),
+    ("api_calls_no_update", "api_calls", "UPDATE"),
+    ("api_calls_no_delete", "api_calls", "DELETE"),
 )
+
+
+@dataclass(frozen=True)
+class ApiCall:
+    id: str
+    key_id: str
+    agent_id: str
+    method: str
+    path: str
+    status: int
+    known_at: datetime
 
 
 class Store:
@@ -568,6 +591,15 @@ class Store:
             return exact[0]
         return max(matched, key=lambda rule: rule.version)
 
+    def rule_changes(self, as_of: datetime) -> tuple[RuleChange, ...]:
+        cutoff = as_utc(as_of)
+        return tuple(
+            sorted(
+                (change for change in self._load_rule_changes() if change.known_at <= cutoff),
+                key=lambda change: (change.at, change.id),
+            )
+        )
+
     def record_rule_change(self, change: RuleChange) -> RuleChange:
         self._conn.execute(
             "INSERT OR IGNORE INTO rule_changes (id, rule_version_id, known_at, payload) VALUES (?, ?, ?, ?)",
@@ -661,6 +693,55 @@ class Store:
             if revoked is not None and as_utc(datetime.fromisoformat(revoked["known_at"])) <= cutoff:
                 key = key.model_copy(update={"revoked_at": as_utc(datetime.fromisoformat(revoked["known_at"]))})
             found.append(key)
+        return tuple(found)
+
+    def record_api_call(
+        self,
+        *,
+        key_id: str,
+        agent_id: str,
+        method: str,
+        path: str,
+        status: int,
+        now: datetime,
+    ) -> ApiCall:
+        clock = as_utc(now)
+        call = ApiCall(
+            id=f"call_{uuid4().hex}",
+            key_id=key_id,
+            agent_id=agent_id,
+            method=method,
+            path=path,
+            status=int(status),
+            known_at=clock,
+        )
+        self._conn.execute(
+            "INSERT INTO api_calls (id, key_id, agent_id, method, path, status, known_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (call.id, call.key_id, call.agent_id, call.method, call.path, call.status, call.known_at.isoformat()),
+        )
+        self._conn.commit()
+        return call
+
+    def api_calls(self, as_of: datetime, *, agent_id: str | None = None) -> tuple[ApiCall, ...]:
+        cutoff = as_utc(as_of)
+        rows = self._conn.execute(
+            "SELECT id, key_id, agent_id, method, path, status, known_at FROM api_calls ORDER BY known_at, id"
+        ).fetchall()
+        found = [
+            ApiCall(
+                id=row["id"],
+                key_id=row["key_id"],
+                agent_id=row["agent_id"],
+                method=row["method"],
+                path=row["path"],
+                status=int(row["status"]),
+                known_at=as_utc(datetime.fromisoformat(row["known_at"])),
+            )
+            for row in rows
+            if as_utc(datetime.fromisoformat(row["known_at"])) <= cutoff
+        ]
+        if agent_id is not None:
+            found = [call for call in found if call.agent_id == agent_id]
         return tuple(found)
 
     def save_eval(self, report: EvalSummary) -> EvalSummary:

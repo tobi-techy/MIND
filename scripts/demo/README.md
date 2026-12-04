@@ -47,6 +47,13 @@ means the spot arm could not read a price; `settled: 0` with a null delta means
 nothing has settled yet. The loop never fills either with a number it did not
 read.
 
+Settling a case is not memory. `prior.recall.recall` retrieves rule versions,
+which a distillation step writes separately; a settled case never becomes one on
+its own. Until a rule version exists for the agent, the prior arm recalls nothing
+and both arms decide identically, so the delta reads `0`, not a win. A live store
+with settled pairs and no rule versions is the harness working and the memory
+still empty.
+
 ## The spot arm's price source
 
 The memecoin spot arm prices its token through CoinGecko onchain by mint, which

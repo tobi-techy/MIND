@@ -22,12 +22,11 @@ WHEN = utc(2026, 11, 1, 12, 0, 0)
 
 class HoleTests(unittest.TestCase):
     def test_consolidation_does_not_propose_a_universal_skip(self) -> None:
-        """Eight identical setups are one situation, so the gate has no holdout.
+        """Eight identical setups offer only conditions that skip the whole book.
 
-        The candidate it builds is still promotable on its own terms: it names
-        a fact other than price and a threshold that is not ordinary. What it
-        cannot do is earn a holdout: all eight cases are one situation, so the
-        split leaves zero held-out situations and the run refuses it.
+        Every fact the eight losses share is a fact every case in the book
+        answers, so each condition on offer would skip all eight: the run
+        registers none of them and has nothing to price or promote.
         """
 
         store = self._store()
@@ -37,11 +36,10 @@ class HoleTests(unittest.TestCase):
             store.record_outcome(_loss(item.id, WHEN + timedelta(days=index, hours=25)))
         result = consolidate(store, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected")
         self.assertEqual(result.proposed, ())
-        self.assertEqual(len(result.screened), 1)
-        screen = result.screened[0]
-        self.assertEqual(screen.rejected, ("no_holdout",))
-        self.assertNotIn("price_usd", str(screen.condition))
-        self.assertTrue(promotable(screen.condition, WHEN))
+        self.assertEqual(result.family, 0)
+        self.assertEqual(result.candidates_tried, 0)
+        self.assertEqual(result.screened, ())
+        self.assertTrue(promotable({"all": [{"fact": "top10_holders_pct", "op": ">=", "value": 70}]}, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "no_price_usd", "op": ">=", "value": 0}]}, WHEN))
         self.assertEqual(
@@ -57,6 +55,7 @@ class HoleTests(unittest.TestCase):
 
     def test_a_lost_favourite_bet_is_screened_and_the_refusal_says_why(self) -> None:
         eight = self._resolved("resolved_no", 8)
+        self._resolved("resolved_yes", 4, implied=0.6, store=eight)
         result = consolidate(eight, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected")
         losses = tuple(item for item in result.considered if item.outcome.label == "resolved_no")
         self.assertEqual(len(losses), 8)
@@ -303,9 +302,9 @@ class _StoreMixin:
             )
         return store
 
-    def _resolved(self, label: str, count: int) -> Store:
-        store = self._store()
-        implied, resolution = 0.7, "yes" if label == "resolved_yes" else "no"
+    def _resolved(self, label: str, count: int, *, implied: float = 0.7, store: Store | None = None) -> Store:
+        store = self._store() if store is None else store
+        resolution = "yes" if label == "resolved_yes" else "no"
         realised = prediction_benchmark_return(implied, resolution)
         for index in range(count):
             when = WHEN + timedelta(days=index, hours=25)

@@ -523,7 +523,7 @@ class LooseningPopulationTest(unittest.TestCase):
 
 
 class ConditionSelectionTest(unittest.TestCase):
-    """The fact a run learns is chosen on the cases it is not validated on."""
+    """The facts on offer come from the losses the run learns on, never its holdout."""
 
     def _store(self) -> Store:
         directory = tempfile.TemporaryDirectory()
@@ -532,8 +532,8 @@ class ConditionSelectionTest(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
-    def _loss(self, store: Store, case_id: str, day: int, facts: dict) -> None:
-        when = WHEN + timedelta(days=day)
+    def _loss(self, store: Store, case_id: str, day: int, facts: dict, *, when=None) -> None:
+        when = WHEN + timedelta(days=day) if when is None else when
         item = case(case_id, when, facts=facts)
         settled = Outcome(
             case_id=case_id,
@@ -556,16 +556,67 @@ class ConditionSelectionTest(unittest.TestCase):
         store.record_case(item)
         store.record_outcome(settled)
 
+    def _holders(self, case_id: str, index: int = 0) -> dict:
+        top = 80 if case_id.startswith("case_high") else 20
+        growth = 3 + int(case_id.rsplit("_", 1)[1]) if top == 80 else 40 + int(case_id.rsplit("_", 1)[1])
+        return {"top10_holders_pct": top, "holder_count": 500, "fdv_usd": 10.0 ** growth, "price_usd": 1}
+
+    def _side(self, facts: dict, prefix: str, side: str, count: int = 60):
+        items = [
+            case(f"{prefix}_{index}", WHEN + timedelta(hours=index), facts=facts(index)) for index in range(count)
+        ]
+        train, holdout = split(items)
+        keep = {item.id for item in (holdout if side == "holdout" else train)}
+        return [(item.id, item.decided_at) for item in items if item.id in keep]
+
     def test_the_holdout_cannot_pick_the_fact(self) -> None:
+        """Thirty losses at one holders level learn; ten held losses sit far below.
+
+        The threshold the condition carries is the lowest the losing train cases
+        share, and the held-out losses at a much lower level neither lower it
+        nor join the cases it fires on.
+        """
+
         store = self._store()
-        for index in range(30):
-            trained = {"top10_holders_pct": 70, "holder_count": 500, "fdv_usd": 10.0 ** (3 + index), "price_usd": 1}
-            self._loss(store, f"case_train_{index}", index, trained)
-        for index in range(10):
-            held = {"top10_holders_pct": 30, "holder_count": 500, "fdv_usd": 10.0 ** (40 + index), "price_usd": 1}
-            self._loss(store, f"case_held_{index}", 30 + index // 3, held)
+        high = self._side(lambda index: self._holders(f"case_high_{index}", index), "case_high", "train")
+        low = self._side(lambda index: self._holders(f"case_low_{index}", index), "case_low", "holdout")
+        for case_id, when in high + low:
+            self._loss(store, case_id, 0, self._holders(case_id), when=when)
         result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
-        self.assertNotEqual(result.screened[0].condition["all"][0]["fact"], "top10_holders_pct")
+        self.assertEqual(result.family, 1)
+        self.assertEqual(
+            result.screened[0].condition["all"][0],
+            {"fact": "top10_holders_pct", "op": ">=", "value": 80.0},
+        )
+        self.assertEqual(
+            result.screened[0].stats.fired,
+            len([item for item in result.considered if item.snapshot.facts["top10_holders_pct"] == 80]),
+        )
+        self.assertLess(result.screened[0].stats.fired, len(result.considered))
+
+    def _win(self, store: Store, case_id: str, day: int, facts: dict) -> None:
+        when = WHEN + timedelta(days=day)
+        item = case(case_id, when, facts=facts)
+        settled = Outcome(
+            case_id=case_id,
+            version=1,
+            settled_at=when + timedelta(hours=2),
+            settled_by="manual",
+            label="win",
+            known_at=when + timedelta(hours=2),
+            attribution=Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=-1,
+                excess_return_pct=5.0,
+                decision_return_pct=5.0,
+                decision_quality=0.05,
+            ),
+            synthetic=True,
+            inputs=(case_id,),
+            status="settled",
+        )
+        store.record_case(item)
+        store.record_outcome(settled)
 
     def _skip(self, store: Store, case_id: str, day: int, facts: dict) -> None:
         when = WHEN + timedelta(days=day)
@@ -592,17 +643,28 @@ class ConditionSelectionTest(unittest.TestCase):
         store.record_outcome(settled)
 
     def test_the_skips_cannot_pick_the_fact(self) -> None:
+        """Eight losses at one alpha and four winners at a lower one.
+
+        The candidate the run builds cites the alpha the losses share. Five
+        skipped cases arrive carrying a different beta: they add no candidate
+        and leave the condition and its p-value exactly where they were.
+        """
+
         store = self._store()
         for index in range(8):
             self._loss(store, f"case_loss_{index}", index, {"alpha_pct": 80, "beta_pct": 60, "price_usd": 1})
-        for index in range(3):
-            self._loss(store, f"case_other_{index}", 8 + index, {"alpha_pct": 40, "beta_pct": 60, "price_usd": 1})
+        for index in range(4):
+            self._win(store, f"case_win_{index}", 8 + index, {"alpha_pct": 40, "beta_pct": 60, "price_usd": 1})
         result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
-        self.assertEqual(result.screened[0].condition["all"][0]["fact"], "alpha_pct")
+        self.assertEqual(result.family, 1)
+        self.assertEqual(result.screened[0].condition["all"][0], {"fact": "alpha_pct", "op": ">=", "value": 80.0})
         for index in range(5):
             self._skip(store, f"case_skip_{index}", 11 + index, {"alpha_pct": 80, "beta_pct": 20, "price_usd": 1})
-        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
-        self.assertEqual(result.screened[0].condition["all"][0]["fact"], "alpha_pct")
+        skipped_book = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        after = {screen.condition["all"][0]["fact"]: screen for screen in skipped_book.screened}
+        self.assertIn("alpha_pct", after)
+        self.assertEqual(after["alpha_pct"].p_value, result.screened[0].p_value)
+        self.assertEqual(after["alpha_pct"].evidence, result.screened[0].evidence)
 
 
 if __name__ == "__main__":

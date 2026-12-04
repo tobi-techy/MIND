@@ -83,6 +83,36 @@ def _losses(count: int) -> list:
     ]
 
 
+def _wins(count: int, *, start: int) -> list:
+    """`count` winners under the holders level the losses share."""
+
+    return [
+        (
+            case(
+                f"case_win_{index}",
+                WHEN + timedelta(minutes=start + index),
+                facts={
+                    "price_usd": 1,
+                    "sol_price_usd": SOL_LADDER[index % len(SOL_LADDER)],
+                    "liquidity_usd": LIQUIDITY_LADDER[index % len(LIQUIDITY_LADDER)],
+                    FACT: 20,
+                },
+                action="buy",
+            ),
+            _settled(f"case_win_{index}", WHEN + timedelta(minutes=start + index), excess=8.0).model_copy(
+                update={"label": "win"}
+            ),
+        )
+        for index in range(count)
+    ]
+
+
+def _contested() -> list:
+    """A book with a skip worth learning: thirty-seven losses, eleven winners below."""
+
+    return _losses(37) + _wins(11, start=37)
+
+
 def _split_book(pairs: list) -> tuple[tuple[str, ...], tuple[str, ...], float]:
     """What the id-hash split did with the book, computed from the book itself.
 
@@ -139,29 +169,37 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("Data by Coingecko API", text)
 
     def test_the_screen_names_the_gate_that_made_the_proposal_and_its_p_and_q(self) -> None:
-        """A 48-loss book: the split holds out eleven situations, eleven effective."""
+        """A book of thirty-seven losses and eleven winners: one candidate priced.
+
+        The split holds out eleven situations, eleven effective, and the run
+        reports the family it paid for beside the condition it kept.
+        """
 
         store = _store(self)
-        book = _losses(BOOK_SIZE)
+        book = _contested()
         _record(store, book)
         in_sample, held_out, holdout_effective = _split_book(book)
-        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (37, 11, 11))
+        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (30, 11, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
+        self.assertEqual(result.family, 1)
+        self.assertEqual(result.candidates_tried, 1)
         (gate,) = result.gates
-        self.assertEqual(gate.handle, "R-evidence")
+        self.assertEqual(gate.handle, "R-top10_holders_pct-ge-70")
         self.assertIsNotNone(gate.p_value)
         self.assertIsNotNone(gate.q_value)
         self.assertTrue(gate.accepted)
         self.assertEqual(gate.rejected, ())
         self.assertEqual(tuple(case.id for case in gate.evidence), in_sample)
         text = render(result)
-        self.assertIn(f"gate\tR-evidence\tp\t{gate.p_value:.6g}\tq\t{gate.q_value:.6g}", text)
+        self.assertIn("family\t1", text)
+        self.assertIn(f"gate\tR-top10_holders_pct-ge-70\tp\t{gate.p_value:.6g}\tq\t{gate.q_value:.6g}", text)
         self.assertIn("accepted\ttrue\trejected\tnone", text)
+        self.assertEqual(as_dict(result)["family"], result.family)
         self.assertEqual(
             as_dict(result)["gates"],
             [
                 {
-                    "handle": "R-evidence",
+                    "handle": "R-top10_holders_pct-ge-70",
                     "p_value": gate.p_value,
                     "q_value": gate.q_value,
                     "accepted": True,
@@ -226,7 +264,7 @@ class FailureTests(unittest.TestCase):
         self.addCleanup(keeper.close)
         keeper.execute("PRAGMA journal_mode = WAL")
         keeper.commit()
-        book = _losses(BOOK_SIZE)
+        book = _contested()
         _record(store, book)
         self.assertGreater(Path(f"{store.path}-wal").stat().st_size, 0)
 
@@ -241,20 +279,20 @@ class FailureTests(unittest.TestCase):
 
 class ProposalTests(unittest.TestCase):
     def test_the_gate_proposes_one_version_whose_evidence_is_the_screened_cases(self) -> None:
-        """The proposal cites the 37 in-sample losses, never a held-out situation.
+        """The proposal cites the 30 in-sample losses, never a held-out situation.
 
         The split holds out eleven situations, eleven effective; the evidence is
         what it left in-sample and is a subset of the cases the run screened.
         """
 
         store = _store(self)
-        book = _losses(BOOK_SIZE)
+        book = _contested()
         _record(store, book)
         in_sample, held_out, holdout_effective = _split_book(book)
-        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (37, 11, 11))
+        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (30, 11, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
         (proposal,) = result.proposals
-        self.assertEqual(proposal.version.handle, "R-evidence")
+        self.assertEqual(proposal.version.handle, "R-top10_holders_pct-ge-70")
         self.assertEqual(proposal.version.status, "proposed")
         self.assertEqual(proposal.version.effect.type, "skip")
         self.assertEqual(proposal.version.evidence, in_sample)
@@ -264,10 +302,10 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(proposal.detail, "accepted, not written")
 
     def test_write_mode_records_the_gate_return_and_a_rerun_keeps_it_once(self) -> None:
-        """The 48-loss book clears its eleven-effective holdout and is written once."""
+        """The contested book clears its eleven-effective holdout and is written once."""
 
         store = _store(self)
-        _record(store, _losses(BOOK_SIZE))
+        _record(store, _contested())
         first = distill(store.path, now=CUTOFF, agent_id=AGENT, write=True)
         (written,) = first.written
         self.assertEqual(written.status, "proposed")
@@ -287,7 +325,7 @@ class ProposalTests(unittest.TestCase):
         """The book clears its eleven-effective holdout; a doctored citation still fails."""
 
         store = _store(self)
-        _record(store, _losses(BOOK_SIZE))
+        _record(store, _contested())
         (accepted,) = distill(store.path, now=CUTOFF, agent_id=AGENT).proposals
         doctor = accepted.version.model_copy(
             update={"id": "rv_injected", "rule_id": "rule_injected", "evidence": ("case_not_screened",)}
@@ -312,10 +350,10 @@ class ProposalTests(unittest.TestCase):
         """The reader reports 48 considered and the in-sample evidence of an 11-effective holdout."""
 
         store = _store(self)
-        book = _losses(BOOK_SIZE)
+        book = _contested()
         _record(store, book)
         in_sample, _, holdout_effective = _split_book(book)
-        self.assertEqual((len(in_sample), holdout_effective), (37, 11))
+        self.assertEqual((len(in_sample), holdout_effective), (30, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
         payload = as_dict(result)
         self.assertEqual(payload["considered"], len(book))

@@ -10,16 +10,24 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from math import comb
 from typing import Any
 
 from prior.core.conditions import matches
 from prior.core.models import Case, RuleEffect, RuleVersion
 from prior.core.time import as_utc
+from prior.services.gate_stats import FDR_Q, Gate, Screen, benjamini_hochberg_q, fired_by
 from prior.store.ports import CaseStore
 
+__all__ = (
+    "FDR_Q",
+    "MIN_EVIDENCE",
+    "ConsolidationResult",
+    "benjamini_hochberg_q",
+    "consolidate",
+    "promotable",
+)
+
 MIN_EVIDENCE = 8
-FDR_Q = 0.1
 _PRICE_ORDINARY = (0.01, 0.5, 1.0, 100.0)
 _FACT_ORDINARY = (0, 1, 10, 40, 70, 100)
 Draft = Callable[[dict[str, Any], tuple[Case, ...]], str]
@@ -31,6 +39,7 @@ class ConsolidationResult:
     proposed: tuple[RuleVersion, ...]
     known_at: datetime
     candidates_tried: int
+    screened: tuple[Screen, ...] = ()
 
 
 def promotable(condition: dict[str, Any], as_of: datetime) -> bool:
@@ -70,87 +79,101 @@ def consolidate(
         and getattr(case.outcome, "attribution", None) is not None
     )
     proposed: list[RuleVersion] = []
-    candidates = 0
+    gate = Gate(considered, now=clock)
     under = [
         case
-        for case in considered
+        for case in gate.train
         if case.action != "skip" and _excess(case) is not None and _excess(case) < 0
     ]
-    condition = _condition_from(under)
+    condition = _condition_from(under, considered)
     if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
-        candidates += 1
-        matched = [
-            case
-            for case in considered
-            if case.action != "skip"
-            and _excess(case) is not None
-            and matches(condition, case.snapshot.facts, case.decided_at)
-        ]
-        hits = sum(1 for case in matched if _excess(case) is not None and _excess(case) < 0)
-        if _passes_fdr(hits, len(matched)):
-            proposed.append(_write(store, under, condition, clock, agent_id, writer, handle="R-evidence"))
+        under_ids = {case.id for case in under}
+        evidence = tuple(case for case in considered if case.id in under_ids)
+        gate.consider(condition, text=writer(condition, evidence), evidence=evidence, handle="R-evidence")
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
             continue
         loosened = _too_cautious(rule, considered, clock)
         if loosened is None or not promotable(loosened, clock):
             continue
-        candidates += 1
-        evidence = tuple(case.id for case in considered if _label(case) == "runner_missed")
-        if len(evidence) < 1:
+        evidence = tuple(case for case in considered if _label(case) == "runner_missed")
+        if not evidence:
             continue
-        proposed.append(
-            _write(store, [case for case in considered if case.id in evidence], loosened, clock, agent_id, writer, handle=f"{rule.handle}-loose")
+        gate.consider(
+            loosened,
+            text=writer(loosened, evidence),
+            evidence=evidence,
+            handle=f"{rule.handle}-loose",
+            fired=fired_by(rule, considered),
+            undoings=len(evidence),
+            family=False,
         )
+    for screen in gate.accepted():
+        proposed.append(_write(store, screen, clock, agent_id))
     return ConsolidationResult(
         considered=considered,
         proposed=tuple(proposed),
         known_at=clock,
-        candidates_tried=candidates,
+        candidates_tried=gate.candidates_tried,
+        screened=gate.screened(),
     )
 
 
-def _write(store, cases, condition, clock, agent_id, writer: Draft, *, handle: str) -> RuleVersion:
-    evidence = tuple(case.id for case in cases)
+def _write(store: CaseStore, screen: Screen, clock: datetime, agent_id: str) -> RuleVersion:
+    evidence = tuple(case.id for case in screen.evidence)
     version = RuleVersion(
-        id=f"rv_{handle}_{clock.strftime('%Y%m%dT%H%M%S%f')}",
-        rule_id=f"rule_{handle}",
-        handle=handle,
+        id=f"rv_{screen.handle}_{clock.strftime('%Y%m%dT%H%M%S%f')}",
+        rule_id=f"rule_{screen.handle}",
+        handle=screen.handle,
         agent_id=agent_id,
-        condition=condition,
+        condition=screen.condition,
         effect=RuleEffect(type="skip"),
-        text=writer(condition, tuple(cases)),
+        text=screen.text,
         evidence=evidence,
         valid_from=clock,
         known_at=clock,
         status="proposed",
         inputs=evidence,
-        synthetic=all(case.synthetic for case in cases),
+        synthetic=all(case.synthetic for case in screen.evidence),
     )
     store.record_rule(version)
     return version
 
 
-def _condition_from(cases: list[Case]) -> dict[str, Any] | None:
+def _condition_from(cases: list[Case], considered: tuple[Case, ...] = ()) -> dict[str, Any] | None:
+    """The shared fact whose threshold excludes the most other considered cases.
+
+    A fact every token has would fire the condition on the cases that did not
+    lose, and the fired set would then carry the mean back over the benchmark.
+    """
+
     if not cases:
         return None
     shared = set(cases[0].snapshot.facts)
     for case in cases[1:]:
         shared &= set(case.snapshot.facts)
-    for fact in sorted(shared, key=lambda fact: (_is_price(fact), fact)):
-        values = [_number(case.snapshot.facts.get(fact)) for case in cases]
-        if any(value is None for value in values):
+    members = {case.id for case in cases}
+    others = [case for case in considered if case.id not in members]
+    best: tuple[float, bool, str] | None = None
+    chosen: dict[str, Any] | None = None
+    for fact in shared:
+        numbers = [_number(case.snapshot.facts.get(fact)) for case in cases]
+        if any(number is None for number in numbers):
             continue
-        numbers = [value for value in values if value is not None]
-        threshold = min(numbers)
-        condition = {"all": [{"fact": fact, "op": ">=", "value": threshold}]}
+        values = [number for number in numbers if number is not None]
+        condition = {"all": [{"fact": fact, "op": ">=", "value": min(values)}]}
         when = cases[0].decided_at
         if not all(matches(condition, case.snapshot.facts, case.decided_at) for case in cases):
             continue
         if not promotable(condition, when):
             continue
-        return condition
-    return None
+        excluded = sum(
+            1 for case in others if not matches(condition, case.snapshot.facts, case.decided_at)
+        )
+        rank = (-float(excluded), _is_price(fact), fact)
+        if best is None or rank < best:
+            best, chosen = rank, condition
+    return chosen
 
 
 def _too_cautious(rule: RuleVersion, cases: tuple[Case, ...], clock: datetime) -> dict[str, Any] | None:
@@ -210,41 +233,6 @@ def _leaf(condition: dict[str, Any]) -> dict[str, Any] | None:
     if "fact" in condition:
         return dict(condition)
     return None
-
-
-def _passes_fdr(hits: int, matched: int) -> bool:
-    """Gate a candidate on the chance that its loss count is a coin flip.
-
-    hits of matched cases losing is evidence only when a fair coin rarely
-    produces that many; testing one candidate at a time makes the
-    Benjamini-Hochberg q its own p-value. Both counts read only non-skip
-    cases with a known excess: a skip carries the benchmark's return into
-    the ledger rather than an observation of the rule, so a skip can neither
-    induce a proposal nor help one pass its gate.
-    """
-
-    if hits < 1 or matched < hits:
-        return False
-    p_value = _binomial_tail(hits, matched)
-    return benjamini_hochberg_q([p_value])[0] <= FDR_Q
-
-
-def _binomial_tail(hits: int, matched: int) -> float:
-    """P(X >= hits) for X ~ Binomial(matched, 0.5)."""
-
-    return sum(comb(matched, k) for k in range(hits, matched + 1)) / 2**matched
-
-
-def benjamini_hochberg_q(p_values: list[float]) -> list[float]:
-    indexed = sorted(enumerate(p_values), key=lambda item: item[1])
-    q_values = [1.0] * len(p_values)
-    running = 1.0
-    count = len(p_values)
-    for rank, (index, p_value) in enumerate(reversed(indexed), start=1):
-        position = count - rank + 1
-        running = min(running, p_value * count / position)
-        q_values[index] = running
-    return q_values
 
 
 def _draft(condition: dict[str, Any], cases: tuple[Case, ...]) -> str:

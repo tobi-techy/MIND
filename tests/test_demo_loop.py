@@ -7,12 +7,15 @@ Jupiter Predict adapter returns.
 
 from __future__ import annotations
 
+import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
+from unittest.mock import patch
 
 from prior.core.errors import PriorError
 from prior.core.models import RecallResult
@@ -20,10 +23,14 @@ from prior.store.sqlite import Store
 
 from scripts.demo.loop import (
     BASELINE_ARM,
+    COHORT_ENV,
+    COHORT_PER_TICK,
     PRIOR_ARM,
     LocalPrior,
     SpotMemecoin,
     case_id,
+    read_cohort,
+    spot_cohort,
     tick,
 )
 
@@ -31,6 +38,8 @@ T0 = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
 CLOSE = datetime(2026, 12, 5, 0, 0, 0, tzinfo=timezone.utc)
 MARKET_ID = "POLY-1-0"
 MINT = "BB843oCDKgqZyQXiGfF5RAHF1ZYsEBQx8oxGq5dPZqHq"
+SECOND_MINT = "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"
+COHORT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "demo" / "cohort.json"
 
 
 def payload(
@@ -268,7 +277,125 @@ class DemoLoopTests(unittest.TestCase):
 
         self.assertEqual(result.spot_status, "no_price_source")
         self.assertEqual(result.spot_cases, ())
+        self.assertEqual(result.spot_subjects, ())
         self.assertEqual(self.cases_for("ag_memecoin"), [])
+
+    def test_a_second_tick_over_the_same_mint_records_a_new_spot_pair(self):
+        first = self.tick(FakeJupiter(), spot=memecoin(FakeSpotSource()))
+        second = self.tick(FakeJupiter(), now=T0 + timedelta(minutes=5), spot=memecoin(FakeSpotSource()))
+
+        self.assertEqual(first.spot_status, "recorded")
+        self.assertEqual(second.spot_status, "recorded")
+        self.assertEqual(len(second.spot_cases), 2)
+        self.assertEqual(set(first.spot_cases) & set(second.spot_cases), set())
+        self.assertEqual(set(second.spot_cases) & set(second.already_recorded), set())
+        self.assertEqual(len(self.cases_for("ag_memecoin")), 4)
+        self.assertEqual({case.instrument.mint for case in self.cases_for("ag_memecoin")}, {MINT})
+        self.assertEqual({case.action for case in self.cases_for("ag_memecoin")} <= {"buy", "skip"}, True)
+
+    def test_re_running_the_same_decision_records_no_second_spot_case(self):
+        self.tick(FakeJupiter(), spot=memecoin(FakeSpotSource()))
+
+        again = self.tick(FakeJupiter(), spot=memecoin(FakeSpotSource()))
+
+        self.assertEqual(again.spot_status, "already_recorded")
+        self.assertEqual(again.spot_cases, ())
+        self.assertEqual(again.spot_subjects, ())
+        self.assertEqual(len(self.cases_for("ag_memecoin")), 2)
+
+    def test_a_cohort_of_two_mints_writes_four_cases_in_one_tick(self):
+        source = FakeSpotSource()
+        cohort = (
+            SpotMemecoin(source, chain="solana", mint=MINT, symbol="BB84"),
+            SpotMemecoin(source, chain="solana", mint=SECOND_MINT, symbol="ZEC"),
+        )
+
+        result = tick(
+            self.store,
+            FakeJupiter(),
+            now=T0,
+            sol=FakeSol(),
+            spot=cohort,
+            prior=LocalPrior(self.store, recall_at=recall_with()),
+        )
+
+        self.assertEqual(result.spot_status, "recorded")
+        self.assertEqual(len(result.spot_cases), 4)
+        self.assertEqual(set(result.spot_subjects), {MINT, SECOND_MINT})
+        self.assertEqual(source.reads, [("solana", MINT), ("solana", SECOND_MINT)])
+        self.assertEqual(len(self.cases_for("ag_memecoin")), 4)
+
+    def test_re_running_a_cohort_tick_records_no_second_case(self):
+        source = FakeSpotSource()
+        tokens = read_cohort(COHORT_PATH)[:COHORT_PER_TICK]
+        cohort = tuple(
+            SpotMemecoin(source, chain="solana", mint=token.mint, symbol=token.symbol) for token in tokens
+        )
+
+        first = self.tick(FakeJupiter(), spot=cohort)
+        again = self.tick(FakeJupiter(), spot=cohort)
+
+        self.assertEqual(len(first.spot_cases), 2 * COHORT_PER_TICK)
+        self.assertEqual(again.spot_status, "already_recorded")
+        self.assertEqual(again.spot_cases, ())
+        self.assertEqual(again.spot_subjects, ())
+        self.assertEqual(len(self.cases_for("ag_memecoin")), 2 * COHORT_PER_TICK)
+
+    def test_a_cohort_larger_than_the_window_rotates_between_ticks(self):
+        tokens = read_cohort(COHORT_PATH)[: COHORT_PER_TICK + 1]
+        source = FakeSpotSource()
+        cohort = tuple(
+            SpotMemecoin(source, chain="solana", mint=token.mint, symbol=token.symbol) for token in tokens
+        )
+
+        first = self.tick(FakeJupiter(), spot=cohort)
+        second = self.tick(FakeJupiter(), now=T0 + timedelta(minutes=5), spot=cohort)
+
+        self.assertEqual(first.spot_subjects, tuple(token.mint for token in tokens[:COHORT_PER_TICK]))
+        self.assertEqual(second.spot_subjects[0], tokens[COHORT_PER_TICK].mint)
+        self.assertNotEqual(first.spot_subjects, second.spot_subjects)
+        self.assertEqual(len(self.cases_for("ag_memecoin")), 2 * 2 * COHORT_PER_TICK)
+
+    def test_the_checked_in_cohort_lists_one_real_mint_per_token(self):
+        payload = json.loads(COHORT_PATH.read_text())
+        tokens = read_cohort(COHORT_PATH)
+
+        self.assertEqual(payload["attribution"], "Data by Coingecko API")
+        self.assertGreaterEqual(len(tokens), COHORT_PER_TICK)
+        self.assertEqual(len({token.mint for token in tokens}), len(tokens))
+        for token in tokens:
+            self.assertEqual(len(token.mint), 44)
+            self.assertTrue(token.symbol)
+
+    def test_a_cohort_file_that_is_not_a_mint_list_is_refused(self):
+        path = Path(self.tmp.name) / "cohort.json"
+
+        for body in ("{}", '{"tokens": []}', '{"tokens": [{"symbol": "ZEC"}]}', "not json"):
+            path.write_text(body)
+            with self.assertRaises(PriorError) as caught:
+                read_cohort(path)
+            self.assertEqual(caught.exception.type, "invalid_request")
+
+    def test_a_cohort_file_wins_over_a_single_mint_and_keeps_its_symbols(self):
+        path = Path(self.tmp.name) / "cohort.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "tokens": [
+                        {"mint": MINT, "symbol": "BB84"},
+                        {"mint": SECOND_MINT, "symbol": "ZEC"},
+                        {"mint": MINT, "symbol": "BB84"},
+                    ]
+                }
+            )
+        )
+        env = {"COINGECKO_API_KEY": "test-key", COHORT_ENV: str(path), "PRIOR_DEMO_MINT": SECOND_MINT}
+
+        with patch.dict(os.environ, env, clear=False):
+            cohort = spot_cohort()
+
+        self.assertEqual([spot.mint for spot in cohort or ()], [MINT, SECOND_MINT])
+        self.assertEqual([spot.symbol for spot in cohort or ()], ["BB84", "ZEC"])
 
     def test_a_spot_quote_records_two_checklist_decided_cases(self):
         source = FakeSpotSource(price=0.0002)
@@ -285,10 +412,11 @@ class DemoLoopTests(unittest.TestCase):
 
         self.assertEqual(result.spot_status, "recorded")
         self.assertEqual(len(result.spot_cases), 2)
-        self.assertEqual(result.spot_subject, MINT)
+        self.assertEqual(result.spot_subjects, (MINT,))
         self.assertEqual(source.reads[0], ("solana", MINT))
-        for arm in (PRIOR_ARM, BASELINE_ARM):
-            case = self.store.decision_record(case_id(arm, MINT))
+        cases = [self.store.decision_record(item) for item in result.spot_cases]
+        self.assertEqual(sorted(case.arm for case in cases), sorted([PRIOR_ARM, BASELINE_ARM]))
+        for case in cases:
             self.assertEqual(case.kind, "spot")
             self.assertEqual(case.env, "live")
             self.assertEqual(case.agent_id, "ag_memecoin")
@@ -300,15 +428,15 @@ class DemoLoopTests(unittest.TestCase):
             self.assertIn(case.action, {"buy", "skip"})
 
     def test_a_later_tick_settles_the_spot_pair_from_a_candle_at_the_horizon(self):
-        self.tick(FakeJupiter(), spot=memecoin(FakeSpotSource()))
+        first = self.tick(FakeJupiter(), spot=memecoin(FakeSpotSource()))
 
         source = FakeSpotSource(price=0.0003)
         later = self.tick(FakeJupiter(), now=T0 + timedelta(hours=25), spot=memecoin(source))
 
         self.assertEqual(later.run.settled, 2)
         self.assertEqual(source.candles, [T0 + timedelta(hours=24), T0 + timedelta(hours=24)])
-        for arm in (PRIOR_ARM, BASELINE_ARM):
-            case = self.store.decision_record(case_id(arm, MINT))
+        for item in first.spot_cases:
+            case = self.store.decision_record(item)
             outcome = self.store.latest_outcome(case.id)
             self.assertIsNotNone(outcome)
             self.assertEqual(outcome.status, "settled")

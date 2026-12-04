@@ -1,10 +1,13 @@
-"""Run due check-backs. known_at is the clock after the read, never due_at."""
+"""Run due check-backs. known_at is the clock after the read, never due_at.
+
+A check-back that cannot settle yet is `deferred`, never `failed`; `failed` is a read that broke.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from prior.core.errors import PriorError
@@ -39,12 +42,22 @@ class ResolutionSource(Protocol):
     def fetch_resolution(self, *, market_id: str) -> ResolutionQuote: ...
 
 
+Outcome = Literal["settled", "deferred", "failed"]
+
+
 @dataclass(frozen=True)
 class RunResult:
     ran: int
     settled: int
+    deferred: int
     failed: int
     skipped: int
+
+    def report(self) -> str:
+        return (
+            f"ran\t{self.ran}\nsettled\t{self.settled}\ndeferred\t{self.deferred}"
+            f"\nfailed\t{self.failed}\nskipped\t{self.skipped}"
+        )
 
 
 def run_due(
@@ -57,7 +70,7 @@ def run_due(
 ) -> RunResult:
     started = as_utc(now)
     read_clock = clock or (lambda: started)
-    ran = settled = failed = skipped = 0
+    ran = settled = deferred = failed = skipped = 0
     due = store.due_checkbacks(started)
     selected, missed = _one_horizon_each(store, due)
     for checkback in missed:
@@ -71,28 +84,21 @@ def run_due(
         failed += 1
     for checkback in selected:
         case = store.decision_record(checkback.case_id)
-        if case.kind == "spot":
-            if spot is None:
-                skipped += 1
-                continue
-            ran += 1
-            if _read_spot(store, case_id=case.id, checkback=checkback, spot=spot, clock=read_clock):
-                settled += 1
-            else:
-                failed += 1
+        if case.kind == "spot" and spot is not None:
+            outcome = _read_spot(store, case_id=case.id, checkback=checkback, spot=spot, clock=read_clock)
+        elif case.kind == "prediction" and resolution is not None and case.instrument.market_id:
+            outcome = _read_resolution(store, case, checkback, resolution, read_clock)
+        else:
+            skipped += 1
             continue
-        if case.kind == "prediction":
-            if resolution is None or not case.instrument.market_id:
-                skipped += 1
-                continue
-            ran += 1
-            if _read_resolution(store, case, checkback, resolution, read_clock):
-                settled += 1
-            else:
-                failed += 1
-            continue
-        skipped += 1
-    return RunResult(ran=ran, settled=settled, failed=failed, skipped=skipped)
+        ran += 1
+        if outcome == "settled":
+            settled += 1
+        elif outcome == "deferred":
+            deferred += 1
+        else:
+            failed += 1
+    return RunResult(ran=ran, settled=settled, deferred=deferred, failed=failed, skipped=skipped)
 
 
 def _one_horizon_each(store: CaseStore, due: tuple[CheckBack, ...]) -> tuple[list[CheckBack], list[CheckBack]]:
@@ -115,14 +121,14 @@ def _one_horizon_each(store: CaseStore, due: tuple[CheckBack, ...]) -> tuple[lis
     return selected, missed
 
 
-def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: SpotPriceSource, clock) -> bool:
+def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: SpotPriceSource, clock) -> Outcome:
     case = store.decision_record(case_id)
     try:
         quote = spot.fetch_spot_price(chain=case.instrument.chain, mint=case.instrument.mint)
         sol = spot.fetch_spot_price(chain="solana", mint=SOL_MINT)
     except Exception as exc:
         _fail(store, checkback, _sample(clock, checkback), str(exc) or type(exc).__name__)
-        return False
+        return "failed"
     read_at = _sample(clock, checkback)
     price = quote.price_usd
     late = read_at > as_utc(checkback.due_at) + timedelta(seconds=60)
@@ -138,11 +144,11 @@ def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: Sp
             )
         if candle is None:
             _fail(store, checkback, read_at, "late; no candle at due_at", terminal=True)
-            return False
+            return "failed"
         price = candle
     if price is None:
         _fail(store, checkback, read_at, "price source returned no price")
-        return False
+        return "failed"
     _succeed(
         store,
         checkback,
@@ -152,22 +158,22 @@ def _read_spot(store: CaseStore, *, case_id: str, checkback: CheckBack, spot: Sp
         sol_price_usd=sol.price_usd,
         source=quote.source,
     )
-    return True
+    return "settled"
 
 
-def _read_resolution(store: CaseStore, case, checkback: CheckBack, resolution: ResolutionSource, clock) -> bool:
+def _read_resolution(store: CaseStore, case, checkback: CheckBack, resolution: ResolutionSource, clock) -> Outcome:
     try:
         quote = resolution.fetch_resolution(market_id=case.instrument.market_id or "")
     except Exception as exc:
         _fail(store, checkback, _sample(clock, checkback), str(exc) or type(exc).__name__)
-        return False
+        return "failed"
     read_at = _sample(clock, checkback)
     if not quote.resolved or quote.outcome not in {"yes", "no"}:
         if checkback.event_at is not None and read_at >= as_utc(checkback.event_at):
             _fail(store, checkback, read_at, "resolution window ended", terminal=True)
-            return False
+            return "failed"
         _defer(store, checkback, read_at)
-        return False
+        return "deferred"
     _succeed(
         store,
         checkback,
@@ -176,7 +182,7 @@ def _read_resolution(store: CaseStore, case, checkback: CheckBack, resolution: R
         resolve_at=getattr(quote, "resolve_at", None),
         source=quote.source,
     )
-    return True
+    return "settled"
 
 
 def _sample(clock, checkback: CheckBack) -> datetime:

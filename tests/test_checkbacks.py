@@ -13,6 +13,7 @@ from prior.core.models import Case, CheckBack, CheckBackReading, Execution, Fill
 from prior.services.checkback import (
     DEFAULT_HORIZONS,
     MAX_ATTEMPTS,
+    RESOLUTION_MAX,
     RETRY_BACKOFF,
     schedule_checkbacks,
 )
@@ -356,6 +357,33 @@ class ReadTests(unittest.TestCase):
         self.assertFalse(reading.late)
         self.assertEqual(outcome.settled_at, resolved_at)
         self.assertEqual(outcome.known_at, read_at)
+
+    def test_a_deferral_is_counted_apart_from_a_failure(self) -> None:
+        store = self._store()
+        predicted = _prediction()
+        store.record_case(predicted)
+        result = run_due(store, now=T0, resolution=Resolution(resolved=False))
+        checkback = store.case_checkbacks(predicted.id)[0]
+        reading = store.checkback_readings(checkback.id)[-1]
+        self.assertEqual((result.ran, result.settled, result.deferred, result.failed), (1, 0, 1, 0))
+        self.assertEqual(reading.status, "failed")
+        self.assertEqual(reading.error, "market is not resolved")
+        self.assertEqual(result.report(), "ran\t1\nsettled\t0\ndeferred\t1\nfailed\t0\nskipped\t0")
+
+    def test_a_failed_read_is_still_counted_as_a_failure(self) -> None:
+        store = self._store()
+        recorded = case("case_failed_count", T0, facts={"price_usd": 1})
+        store.record_case(recorded)
+        hour = next(cb for cb in store.case_checkbacks(recorded.id) if cb.horizon == "1h")
+        result = run_due(store, now=hour.due_at, spot=Spot(fail=True))
+        self.assertEqual((result.ran, result.settled, result.deferred, result.failed), (1, 0, 0, 1))
+
+    def test_a_closed_resolution_window_is_a_failure_not_a_deferral(self) -> None:
+        store = self._store()
+        predicted = _prediction()
+        store.record_case(predicted)
+        result = run_due(store, now=T0 + RESOLUTION_MAX, resolution=Resolution(resolved=False))
+        self.assertEqual((result.ran, result.settled, result.deferred, result.failed), (1, 0, 0, 1))
 
     def test_dead_pool_keeps_the_read_price_and_settles_as_a_rug(self) -> None:
         store = self._store()

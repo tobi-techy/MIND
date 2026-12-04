@@ -162,7 +162,7 @@ def _checkbacks(args: argparse.Namespace) -> int:
             result = run_due(store, now=started, spot=source, clock=lambda: datetime.now(timezone.utc))
         finally:
             store.close()
-        print(f"ran\t{result.ran}\nsettled\t{result.settled}\nfailed\t{result.failed}\nskipped\t{result.skipped}")
+        print(result.report())
         if args.checkbacks_command != "watch":
             return 0
         time.sleep(max(interval, 1))

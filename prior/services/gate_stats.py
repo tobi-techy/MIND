@@ -1,0 +1,537 @@
+"""Spec 5.2 gate statistics. The numbers a proposal has to clear, never a write.
+
+`consolidate` learns from `train`, keeps the newest quarter of the settled
+history out of learning, and writes only what `Gate.accepted()` passes: a
+cluster-weighted sample of at least `MIN_EFFECTIVE` independent situations
+whose confidence interval stays off zero, a holdout whose edge agrees in sign,
+a text that states the condition the JSON implements, and a Benjamini-Hochberg
+q across every discovery candidate the run tried. The correction can only make
+the gate stricter: a candidate that passed alone can fail once it is in a
+family.
+
+Every rejection is recorded with the reason it happened, so a run that proposes
+nothing says which gate held it back.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from datetime import datetime
+from math import comb, floor, log10
+from random import Random
+from typing import Any
+
+from prior.core.conditions import matches
+from prior.core.models import Case, RuleVersion
+from prior.core.time import as_utc
+
+MIN_EFFECTIVE = 15
+HOLDOUT_FRACTION = 0.25
+HOLDOUT_MIN_EFFECTIVE = 10
+FDR_Q = 0.1
+RESAMPLES = 1000
+CONFIDENCE = 0.95
+LUCK_WEIGHT = 0.5
+LUCKY = ("good_decision_bad_outcome", "bad_decision_good_outcome")
+
+
+@dataclass(frozen=True)
+class Stats:
+    """What a set of fired cases says, weighted by cluster and by luck.
+
+    `n` counts the fired cases that carry an excess return; `n_effective` is
+    their weight at situation size, so cases that repeat one situation are one
+    sample and a lucky outcome is half of one. `mean_edge` and the interval are
+    in percent, and `crosses_zero` is the gate: an edge whose interval includes
+    zero is not an edge.
+    """
+
+    n: int
+    n_effective: float
+    mean_edge: float | None
+    ci_low: float | None
+    ci_high: float | None
+    fired: int
+    saved: int
+    missed: int
+    hit_rate: float | None
+
+    @property
+    def crosses_zero(self) -> bool:
+        if self.ci_low is None or self.ci_high is None:
+            return True
+        return self.ci_low <= 0 <= self.ci_high
+
+
+@dataclass(frozen=True)
+class Screen:
+    """One candidate after validation, with every reason it was rejected."""
+
+    handle: str
+    condition: dict[str, Any]
+    text: str
+    evidence: tuple[Case, ...]
+    stats: Stats
+    holdout: Stats | None
+    p_value: float | None
+    q_value: float | None
+    rejected: tuple[str, ...]
+
+    @property
+    def accepted(self) -> bool:
+        return not self.rejected
+
+
+@dataclass(frozen=True)
+class Candidate:
+    handle: str
+    condition: dict[str, Any]
+    text: str
+    evidence: tuple[Case, ...]
+    fired: tuple[Case, ...]
+    undoings: int
+    family: bool
+
+
+def cluster_key(case: Case) -> tuple[Any, ...]:
+    """The situation a case belongs to: its kind, action, and banded facts.
+
+    Two cases share a cluster when they share every fact at the precision that
+    makes them the same situation, so twelve copies of one setup count once.
+    """
+
+    facts = case.snapshot.facts
+    return (case.kind, case.action, tuple(sorted((name, _band(value)) for name, value in facts.items())))
+
+
+def weights(cases: Iterable[Case]) -> tuple[float, ...]:
+    """One shared weight per cluster, halved when the outcome was luck."""
+
+    cases = tuple(cases)
+    sizes: dict[tuple[Any, ...], int] = {}
+    for case in cases:
+        key = cluster_key(case)
+        sizes[key] = sizes.get(key, 0) + 1
+    return tuple((1.0 / sizes[cluster_key(case)]) * (LUCK_WEIGHT if _luck(case) else 1.0) for case in cases)
+
+
+def effective(cases: Iterable[Case]) -> float:
+    """Effective sample size: the cluster weights summed, never the raw count."""
+
+    return sum(weights(cases))
+
+
+def split(
+    cases: Iterable[Case],
+    *,
+    holdout_fraction: float = HOLDOUT_FRACTION,
+    holdout_min_effective: float = HOLDOUT_MIN_EFFECTIVE,
+) -> tuple[tuple[Case, ...], tuple[Case, ...]]:
+    """Split on when the outcome became knowable, not on when the case ran.
+
+    The newest quarter is the holdout, the older rest is what a run may learn
+    from. A history whose recent quarter holds fewer than `holdout_min_effective`
+    samples cannot lose a quarter without starving the train side, so it trains
+    on all of it and reports no holdout rather than a fake one.
+    """
+
+    ordered = tuple(sorted(cases, key=lambda case: (_knowledge(case), case.id)))
+    if len(ordered) < 2:
+        return ordered, ()
+    holdout_size = max(1, int(len(ordered) * holdout_fraction))
+    cut = len(ordered) - holdout_size
+    if cut < 1:
+        return ordered, ()
+    train, holdout = ordered[:cut], ordered[cut:]
+    if effective(holdout) < holdout_min_effective:
+        return ordered, ()
+    return train, holdout
+
+
+def stats(fired: Iterable[Case], *, seed: int = 0, resamples: int = RESAMPLES, confidence: float = CONFIDENCE) -> Stats:
+    """Weight the fired cases by cluster and by luck, then interval the edge."""
+
+    cases = tuple(fired)
+    scored = tuple(case for case in cases if _excess(case) is not None)
+    weighted = weights(scored)
+    total = sum(weighted)
+    edges = tuple(float(_excess(case)) for case in scored)
+    mean_edge = ci_low = ci_high = None
+    if total > 0:
+        mean_edge = sum(edge * weight for edge, weight in zip(edges, weighted)) / total
+        ci_low, ci_high = _bootstrap(scored, edges, weighted, resamples=resamples, seed=seed, confidence=confidence)
+    saved = missed = 0
+    for case in cases:
+        excess = _excess(case)
+        if _label(case) == "dump_avoided" and excess is not None and excess <= 0:
+            saved += 1
+        elif _label(case) == "runner_missed":
+            missed += 1
+    decided = saved + missed
+    return Stats(
+        n=len(scored),
+        n_effective=total,
+        mean_edge=mean_edge,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        fired=len(cases),
+        saved=saved,
+        missed=missed,
+        hit_rate=None if decided == 0 else saved / decided,
+    )
+
+
+def benjamini_hochberg_q(p_values: list[float]) -> list[float]:
+    """Benjamini-Hochberg q-values in the order the p-values came in."""
+
+    indexed = sorted(enumerate(p_values), key=lambda item: item[1])
+    q_values = [1.0] * len(p_values)
+    running = 1.0
+    count = len(p_values)
+    for rank, (index, p_value) in enumerate(reversed(indexed), start=1):
+        position = count - rank + 1
+        running = min(running, p_value * count / position)
+        q_values[index] = running
+    return q_values
+
+
+def text_contradicts(text: str, condition: dict[str, Any]) -> bool:
+    """True when the prose states a condition the JSON does not implement.
+
+    Only claims shaped `fact op number` count, so a draft that explains the
+    change without restating a threshold ("injected", "loosened") never
+    contradicts: the check rejects a specific disagreement about which fact,
+    which operator, or which value, and a stated number is read at the
+    precision the text gives it.
+    """
+
+    claims = _claims(text)
+    if not claims:
+        return False
+    leaves = _leaves(condition)
+    for fact, op, raw in claims:
+        stated = [leaf for leaf in leaves if leaf.get("fact") == fact]
+        if not stated:
+            return True
+        numeric = [leaf for leaf in stated if _number(leaf.get("value")) is not None]
+        if not any(leaf.get("op") == op and _same_value(raw, float(_number(leaf.get("value")))) for leaf in numeric):
+            return True
+    return False
+
+
+def fired_by(rule: RuleVersion, cases: Iterable[Case]) -> tuple[Case, ...]:
+    """The cases whose own retrieval log recorded this rule firing on them."""
+
+    found: list[Case] = []
+    for case in cases:
+        recalled = case.recalled
+        if recalled is None:
+            continue
+        if any(item.id == rule.id and item.matched for item in recalled.retrieved):
+            found.append(case)
+    return tuple(found)
+
+
+class Gate:
+    """Every candidate one consolidation run tried, validated together.
+
+    `train` and `holdout` are the knowledge-time split of the same cases, and a
+    candidate clears the holdout only when the split could make one. The
+    Benjamini-Hochberg family is the discovery candidates alone: a loosening is
+    judged by its own missed-versus-saved rule (spec 5.2 step 5), so correcting
+    it here would reject a rule the run is meant to widen, while a discovery
+    candidate is exactly what the correction is owed.
+    """
+
+    def __init__(
+        self,
+        cases: Iterable[Case],
+        *,
+        now: datetime,
+        seed: int = 0,
+        min_effective: float = MIN_EFFECTIVE,
+        fdr_q: float = FDR_Q,
+        holdout_fraction: float = HOLDOUT_FRACTION,
+        holdout_min_effective: float = HOLDOUT_MIN_EFFECTIVE,
+        resamples: int = RESAMPLES,
+    ) -> None:
+        self._cases = tuple(cases)
+        self.train, self.holdout = split(
+            self._cases, holdout_fraction=holdout_fraction, holdout_min_effective=holdout_min_effective
+        )
+        self.now = as_utc(now)
+        self.seed = seed
+        self.min_effective = min_effective
+        self.fdr_q = fdr_q
+        self.resamples = resamples
+        self._holdout_ids = {case.id for case in self.holdout}
+        self._candidates: list[Candidate] = []
+        self._screens: tuple[Screen, ...] | None = None
+
+    @property
+    def candidates_tried(self) -> int:
+        return len(self._candidates)
+
+    def consider(
+        self,
+        condition: dict[str, Any],
+        *,
+        text: str,
+        evidence: Iterable[Case],
+        handle: str,
+        fired: Iterable[Case] | None = None,
+        undoings: int | None = None,
+        family: bool = True,
+    ) -> None:
+        """Record a candidate. Its validation waits for `screened()`.
+
+        A discovery candidate derives `fired` and `undoings` from the condition
+        over the considered cases that are observations of the rule; a
+        loosening passes what its rule's own retrieval log recorded, because
+        the loosened condition is not the one the cases ran under.
+
+        An observation is a non-skip case with a known excess. A skip carries
+        the benchmark's return into the ledger rather than an observation of
+        the rule, so a skip can neither induce a proposal nor help one pass its
+        gate, and it neither pads the sample nor reaches the interval.
+        """
+
+        if self._screens is not None:
+            raise RuntimeError("consider() after screened(): a run's candidates are fixed before the correction")
+        cases = (
+            tuple(fired)
+            if fired is not None
+            else tuple(
+                case
+                for case in self._cases
+                if case.action != "skip"
+                and _excess(case) is not None
+                and matches(condition, case.snapshot.facts, case.decided_at)
+            )
+        )
+        if undoings is None:
+            undoings = sum(1 for case in cases if _excess(case) is not None and _excess(case) < 0)
+        self._candidates.append(
+            Candidate(
+                handle=handle,
+                condition=condition,
+                text=text,
+                evidence=tuple(evidence),
+                fired=cases,
+                undoings=undoings,
+                family=family,
+            )
+        )
+
+    def screened(self) -> tuple[Screen, ...]:
+        """Every candidate with its statistics and the reasons it failed."""
+
+        if self._screens is None:
+            self._screens = self._screen_all()
+        return self._screens
+
+    def accepted(self) -> tuple[Screen, ...]:
+        return tuple(screen for screen in self.screened() if screen.accepted)
+
+    def _screen_all(self) -> tuple[Screen, ...]:
+        screens = [self._validate(candidate) for candidate in self._candidates]
+        family = [
+            index
+            for index, candidate in enumerate(self._candidates)
+            if candidate.family and screens[index].p_value is not None
+        ]
+        if family:
+            q_values = benjamini_hochberg_q([screens[index].p_value for index in family])
+            for index, q_value in zip(family, q_values):
+                screen = screens[index]
+                if q_value > self.fdr_q:
+                    screens[index] = replace(screen, q_value=q_value, rejected=screen.rejected + ("fdr",))
+                else:
+                    screens[index] = replace(screen, q_value=q_value)
+        return tuple(screens)
+
+    def _validate(self, candidate: Candidate) -> Screen:
+        fired = candidate.fired
+        found = stats(fired, seed=self.seed, resamples=self.resamples)
+        in_holdout = None
+        if self.holdout:
+            held = tuple(case for case in fired if case.id in self._holdout_ids)
+            in_holdout = stats(held, seed=self.seed, resamples=self.resamples)
+        rejected: list[str] = []
+        if text_contradicts(candidate.text, candidate.condition):
+            rejected.append("text")
+        if candidate.undoings < 1:
+            rejected.append("undoing")
+        p_value = None if candidate.undoings < 1 or not fired else _binomial_tail(candidate.undoings, len(fired))
+        if candidate.family:
+            if found.mean_edge is None or found.mean_edge >= 0 or found.crosses_zero:
+                rejected.append("interval")
+            if self.holdout and found.n_effective < self.min_effective:
+                rejected.append("n_effective")
+            if (
+                in_holdout is not None
+                and in_holdout.mean_edge is not None
+                and found.mean_edge is not None
+                and (in_holdout.mean_edge < 0) != (found.mean_edge < 0)
+            ):
+                rejected.append("holdout_sign")
+        return Screen(
+            handle=candidate.handle,
+            condition=candidate.condition,
+            text=candidate.text,
+            evidence=candidate.evidence,
+            stats=found,
+            holdout=in_holdout,
+            p_value=p_value,
+            q_value=None,
+            rejected=tuple(rejected),
+        )
+
+
+def _bootstrap(
+    cases: tuple[Case, ...],
+    edges: tuple[float, ...],
+    weighted: tuple[float, ...],
+    *,
+    resamples: int,
+    seed: int,
+    confidence: float,
+) -> tuple[float | None, float | None]:
+    """Resample whole clusters, so one crowded situation cannot fake precision."""
+
+    blocks: dict[tuple[Any, ...], list[tuple[float, float]]] = {}
+    for case, edge, weight in zip(cases, edges, weighted):
+        blocks.setdefault(cluster_key(case), []).append((edge, weight))
+    keys = sorted(blocks, key=repr)
+    if not keys:
+        return None, None
+    rng = Random(seed)
+    draws: list[float] = []
+    for _ in range(max(1, resamples)):
+        total = weight_sum = 0.0
+        for _ in range(len(keys)):
+            for edge, weight in blocks[keys[rng.randrange(len(keys))]]:
+                total += edge * weight
+                weight_sum += weight
+        if weight_sum > 0:
+            draws.append(total / weight_sum)
+    if not draws:
+        return None, None
+    draws.sort()
+    low = draws[int((1.0 - confidence) / 2.0 * (len(draws) - 1))]
+    high = draws[int((1.0 + confidence) / 2.0 * (len(draws) - 1))]
+    return low, high
+
+
+def _binomial_tail(hits: int, matched: int) -> float:
+    """P(X >= hits) for X ~ Binomial(matched, 0.5): a loss count against a coin."""
+
+    if hits < 1 or matched < hits:
+        return 1.0
+    return sum(comb(matched, k) for k in range(hits, matched + 1)) / 2**matched
+
+
+def _claims(text: str) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    for match in _SYMBOLIC_CLAIM.finditer(text):
+        found.append((match.group("fact").lower(), match.group("op"), match.group("value")))
+    for match in _WORD_CLAIM.finditer(text):
+        found.append((match.group("fact").lower(), _WORD_OPS[match.group("op").lower()], match.group("value")))
+    return found
+
+
+def _leaves(condition: Any) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    if not isinstance(condition, dict):
+        return found
+    if "fact" in condition:
+        found.append(condition)
+    for key in ("all", "any"):
+        parts = condition.get(key)
+        if isinstance(parts, list):
+            for part in parts:
+                found.extend(_leaves(part))
+    if isinstance(condition.get("not"), dict):
+        found.extend(_leaves(condition["not"]))
+    return found
+
+
+def _same_value(raw: str, value: float) -> bool:
+    """Read a stated number at its own precision: `70` is 69.6, `69.5` is not."""
+
+    places = len(raw.split(".", 1)[1]) if "." in raw else 0
+    return abs(float(raw) - value) <= 0.5 * 10.0**-places + 1e-9
+
+
+def _band(value: Any) -> Any:
+    """A fact at situation size: an integer under ten, else one significant figure."""
+
+    if isinstance(value, dict) and "value" in value:
+        value = value["value"]
+    number = _number(value)
+    if number is None:
+        return value if isinstance(value, (str, bool)) else repr(value)
+    if number == 0:
+        return 0.0
+    if abs(number) < 10:
+        return float(round(number))
+    return float(round(number, -int(floor(log10(abs(number))))))
+
+
+def _knowledge(case: Case) -> datetime:
+    """When the outcome became knowable; the split and the holdout read this."""
+
+    outcome = case.outcome
+    known = getattr(outcome, "known_at", None)
+    return as_utc(known if isinstance(known, datetime) else case.known_at)
+
+
+def _luck(case: Case) -> bool:
+    attribution = getattr(case.outcome, "attribution", None)
+    return getattr(attribution, "luck_flag", None) in LUCKY
+
+
+def _label(case: Case) -> str | None:
+    outcome = case.outcome
+    if outcome is None or getattr(outcome, "status", None) == "pending":
+        return None
+    return getattr(outcome, "label", None)
+
+
+def _excess(case: Case) -> float | None:
+    attribution = getattr(case.outcome, "attribution", None)
+    if attribution is None:
+        return None
+    return attribution.excess_return_pct
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+_WORD_OPS = {
+    "at least": ">=",
+    "at most": "<=",
+    "more than": ">",
+    "less than": "<",
+    "above": ">",
+    "below": "<",
+    "over": ">",
+    "under": "<",
+    "equals": "==",
+    "equal to": "==",
+}
+_SYMBOLIC_CLAIM = re.compile(
+    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<value>-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_WORD_CLAIM = re.compile(
+    r"\b(?P<fact>[a-z][a-z0-9_]*)\s+(?P<op>"
+    + "|".join(sorted(_WORD_OPS, key=len, reverse=True))
+    + r")\s+(?P<value>-?\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)

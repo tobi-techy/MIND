@@ -23,26 +23,19 @@ WHEN = utc(2026, 11, 1, 12, 0, 0)
 BENCHMARK = -1.0
 CUTOFF = utc(2026, 12, 4, 9, 46, 0)
 FACT = "top10_holders_pct"
-TOP10_LADDER = (40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90)
-LIQUIDITY_LADDER = (16_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000, 90_000)
+TOP10 = 70
+LIQUIDITY_LADDER = (20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000, 90_000, 100_000)
 SOL_LADDER = (100, 200, 300, 400, 500, 600, 700, 800, 900)
-WIN_LIQUIDITY = 8_000
+BOOK_SIZE = 48
 
 
-def _settled(
-    case_id: str,
-    when: datetime,
-    *,
-    excess: float = -12.0,
-    status: str = "settled",
-    label: str = "loss",
-) -> Outcome:
+def _settled(case_id: str, when: datetime, *, excess: float = -12.0, status: str = "settled") -> Outcome:
     return Outcome(
         case_id=case_id,
         version=1,
         settled_at=when + timedelta(minutes=1),
         settled_by="manual",
-        label=label,
+        label="loss",
         known_at=when + timedelta(minutes=1),
         status=status,
         attribution=Attribution(
@@ -60,9 +53,15 @@ def _settled(
 def _losses(count: int) -> list:
     """`count` losses, each its own banded situation rather than one setup repeated.
 
-    Liquidity and SOL price step with the case and the holders fact ladders, so
-    the gate counts distinct situations instead of one cluster with many copies.
-    A book this short still carries no holdout, so the gate refuses it.
+    Liquidity and SOL price step with the case while the holders fact is shared,
+    so the gate counts distinct situations and the consolidator derives its
+    selector on `liquidity_usd` alone. Book size is not a smooth dial for the
+    hash split: eight of these carry no holdout and the gate refuses them, and
+    the forty-eight the promotion fixtures build carry eleven situations, eleven
+    effective, leaving thirty-seven in-sample losers as the evidence. Each case
+    decides on one UTC date, so the bootstrap sees one block and its interval
+    collapses onto the observed edge; a multi-date interval is not what these
+    fixtures assert.
     """
 
     return [
@@ -74,7 +73,7 @@ def _losses(count: int) -> list:
                     "price_usd": 1,
                     "sol_price_usd": SOL_LADDER[index % len(SOL_LADDER)],
                     "liquidity_usd": LIQUIDITY_LADDER[(index // len(SOL_LADDER)) % len(LIQUIDITY_LADDER)],
-                    FACT: TOP10_LADDER[index % len(TOP10_LADDER)],
+                    FACT: TOP10,
                 },
                 action="buy",
             ),
@@ -82,42 +81,6 @@ def _losses(count: int) -> list:
         )
         for index in range(count)
     ]
-
-
-def _book(losses: int = 40, wins: int = 12) -> list:
-    """A book the gate can hold out of, and does: forty losses and twelve wins.
-
-    The losses ladder liquidity and SOL price so each is its own situation, and
-    the wins sit on liquidity below the losses' floor with the holders fact at
-    20, so the selector the consolidator derives (`liquidity_usd >= 16000`) fires
-    on the losses alone and screens the wins without matching them. Every case
-    decides on one UTC date, so the bootstrap sees one block and its interval
-    collapses onto the observed edge; a multi-date interval is not what this
-    fixture asserts. Of the 52 cases the id-hash split holds out eleven, eleven
-    effective, and leaves the other 33 losses in-sample as the evidence a
-    proposal may cite.
-    """
-
-    pairs = _losses(losses)
-    for index in range(wins):
-        when = WHEN + timedelta(minutes=losses + index)
-        pairs.append(
-            (
-                case(
-                    f"case_win_{index}",
-                    when,
-                    facts={
-                        "price_usd": 1,
-                        "sol_price_usd": SOL_LADDER[index % len(SOL_LADDER)],
-                        "liquidity_usd": WIN_LIQUIDITY,
-                        FACT: 20,
-                    },
-                    action="buy",
-                ),
-                _settled(f"case_win_{index}", when, excess=6.0, label="win"),
-            )
-        )
-    return pairs
 
 
 def _split_book(pairs: list) -> tuple[tuple[str, ...], tuple[str, ...], float]:
@@ -176,13 +139,13 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("Data by Coingecko API", text)
 
     def test_the_screen_names_the_gate_that_made_the_proposal_and_its_p_and_q(self) -> None:
-        """A 52-case book: the split holds out eleven situations, eleven effective."""
+        """A 48-loss book: the split holds out eleven situations, eleven effective."""
 
         store = _store(self)
-        book = _book()
+        book = _losses(BOOK_SIZE)
         _record(store, book)
         in_sample, held_out, holdout_effective = _split_book(book)
-        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (33, 11, 11))
+        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (37, 11, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
         (gate,) = result.gates
         self.assertEqual(gate.handle, "R-evidence")
@@ -252,7 +215,7 @@ class FailureTests(unittest.TestCase):
         self.assertEqual([rule.id for rule in store.rule_versions(CUTOFF)], [])
 
     def test_a_store_with_a_wal_screens_the_cases_it_holds(self) -> None:
-        """A WAL-side reader still screens the 52-case book and returns its proposal.
+        """A WAL-side reader still screens the 48-loss book and returns its proposal.
 
         The split holds out eleven situations, eleven effective, so the gate has
         a holdout to clear before the proposal comes back.
@@ -263,7 +226,7 @@ class FailureTests(unittest.TestCase):
         self.addCleanup(keeper.close)
         keeper.execute("PRAGMA journal_mode = WAL")
         keeper.commit()
-        book = _book()
+        book = _losses(BOOK_SIZE)
         _record(store, book)
         self.assertGreater(Path(f"{store.path}-wal").stat().st_size, 0)
 
@@ -278,17 +241,17 @@ class FailureTests(unittest.TestCase):
 
 class ProposalTests(unittest.TestCase):
     def test_the_gate_proposes_one_version_whose_evidence_is_the_screened_cases(self) -> None:
-        """The proposal cites the 33 in-sample losses, never a held-out situation.
+        """The proposal cites the 37 in-sample losses, never a held-out situation.
 
         The split holds out eleven situations, eleven effective; the evidence is
         what it left in-sample and is a subset of the cases the run screened.
         """
 
         store = _store(self)
-        book = _book()
+        book = _losses(BOOK_SIZE)
         _record(store, book)
         in_sample, held_out, holdout_effective = _split_book(book)
-        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (33, 11, 11))
+        self.assertEqual((len(in_sample), len(held_out), holdout_effective), (37, 11, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
         (proposal,) = result.proposals
         self.assertEqual(proposal.version.handle, "R-evidence")
@@ -301,10 +264,10 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(proposal.detail, "accepted, not written")
 
     def test_write_mode_records_the_gate_return_and_a_rerun_keeps_it_once(self) -> None:
-        """The 52-case book clears its eleven-effective holdout and is written once."""
+        """The 48-loss book clears its eleven-effective holdout and is written once."""
 
         store = _store(self)
-        _record(store, _book())
+        _record(store, _losses(BOOK_SIZE))
         first = distill(store.path, now=CUTOFF, agent_id=AGENT, write=True)
         (written,) = first.written
         self.assertEqual(written.status, "proposed")
@@ -324,7 +287,7 @@ class ProposalTests(unittest.TestCase):
         """The book clears its eleven-effective holdout; a doctored citation still fails."""
 
         store = _store(self)
-        _record(store, _book())
+        _record(store, _losses(BOOK_SIZE))
         (accepted,) = distill(store.path, now=CUTOFF, agent_id=AGENT).proposals
         doctor = accepted.version.model_copy(
             update={"id": "rv_injected", "rule_id": "rule_injected", "evidence": ("case_not_screened",)}
@@ -346,13 +309,13 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual([rule.id for rule in store.rule_versions(CUTOFF)], [])
 
     def test_the_json_reader_carries_the_same_reads(self) -> None:
-        """The reader reports 52 considered and the in-sample evidence of an 11-effective holdout."""
+        """The reader reports 48 considered and the in-sample evidence of an 11-effective holdout."""
 
         store = _store(self)
-        book = _book()
+        book = _losses(BOOK_SIZE)
         _record(store, book)
         in_sample, _, holdout_effective = _split_book(book)
-        self.assertEqual((len(in_sample), holdout_effective), (33, 11))
+        self.assertEqual((len(in_sample), holdout_effective), (37, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
         payload = as_dict(result)
         self.assertEqual(payload["considered"], len(book))

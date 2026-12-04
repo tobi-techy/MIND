@@ -116,7 +116,10 @@ class OnePackageTests(unittest.TestCase):
         self.assertEqual(considered.considered[0].instrument.mint, stored.instrument.mint)
         report = walk_forward(store, now=LATER, agent_id="ag_fixture")
         self.assertEqual(report.mode, "walk_forward")
-        self.assertEqual([arm.name for arm in report.arms], ["no_memory", "prior", "shuffled"])
+        self.assertEqual(
+            [arm.name for arm in report.arms],
+            ["no_memory", "raw_notes", "rules_no_checkback", "prior", "shuffled"],
+        )
 
         from urllib import request
 

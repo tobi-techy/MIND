@@ -8,6 +8,7 @@ from typing import Protocol
 from prior.core.models import (
     ApiKey,
     Case,
+    CaseWarning,
     CheckBack,
     CheckBackReading,
     EvalSummary,
@@ -40,6 +41,10 @@ class CaseStore(Protocol):
     def checkback_readings(self, checkback_id: str) -> tuple[CheckBackReading, ...]: ...
 
     def append_checkback_reading(self, reading: CheckBackReading) -> None: ...
+
+    def append_warning(self, warning: CaseWarning) -> CaseWarning: ...
+
+    def case_warnings(self, case_id: str) -> tuple[CaseWarning, ...]: ...
 
     def latest_outcome(self, case_id: str) -> Outcome | None: ...
 

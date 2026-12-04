@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from prior.core.models import Instrument, Size, Snapshot
 from prior.sdk.time import UtcDateTime
 
-DecisionHint = Literal["skip", "proceed", "size_x0.5", "max_leverage_3"]
+DecisionHint = Literal["skip", "size_down", "proceed", "size_x0.5", "max_leverage_3"]
 Action = Literal[
     "buy",
     "sell",
@@ -54,6 +54,7 @@ class RecallResult(SdkModel):
 
     trace_id: str
     decision_hint: DecisionHint | None = None
+    size_multiplier: float | None = None
     rules: list[RuleHit] = Field(default_factory=list)
     playbooks: list[RuleHit] = Field(default_factory=list)
     similar_cases: list[SimilarCase] = Field(default_factory=list)
@@ -91,6 +92,7 @@ class CaseSummary(SdkModel):
     subject_id: str | None = None
     decided_at: UtcDateTime | None = None
     outcome_label: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CasePage(SdkModel):
@@ -108,6 +110,7 @@ class CaseView(SdkModel):
     kind: str | None = None
     decided_at: UtcDateTime | None = None
     outcome_label: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ReplayAudit(SdkModel):

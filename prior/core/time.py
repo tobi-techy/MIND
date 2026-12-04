@@ -27,6 +27,7 @@ class VisibleAt:
     subjects: tuple[Any, ...]
     pending_outcome_case_ids: frozenset[str]
     excluded_as_future: ExcludedAsFuture = field(default_factory=ExcludedAsFuture)
+    closed_rule_versions: tuple[Any, ...] = ()
 
 
 def visible_at(rows: dict[str, tuple[Any, ...]], t: datetime) -> VisibleAt:
@@ -51,12 +52,15 @@ def visible_at(rows: dict[str, tuple[Any, ...]], t: datetime) -> VisibleAt:
             future_outcomes += 1
 
     visible_rules: list[Any] = []
+    closed_rules: list[Any] = []
     future_rules = 0
     for rule in rows["rule_versions"]:
         if _rule_visible(rule, cutoff):
             visible_rules.append(rule)
         elif rule.known_at > cutoff or rule.valid_from > cutoff:
             future_rules += 1
+        else:
+            closed_rules.append(rule)
 
     latest: dict[str, Any] = {}
     for outcome in visible_outcomes:
@@ -82,6 +86,7 @@ def visible_at(rows: dict[str, tuple[Any, ...]], t: datetime) -> VisibleAt:
         rule_versions=tuple(visible_rules),
         subjects=tuple(subject for subject in rows["subjects"] if subject.known_at <= cutoff),
         pending_outcome_case_ids=pending,
+        closed_rule_versions=tuple(closed_rules),
         excluded_as_future=ExcludedAsFuture(
             outcomes=future_outcomes,
             rule_versions=future_rules,

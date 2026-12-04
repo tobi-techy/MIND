@@ -10,3 +10,4 @@ sdk/node_modules/
 sdk/dist/
 sdk/dist-test/
 sdk/.tmp-spill.jsonl
+.prior/

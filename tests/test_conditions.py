@@ -1,0 +1,223 @@
+"""Condition matching and rule induction from settled cases.
+
+Ported from origin/capy/propose-rule-versions-from: tests/test_consolidate.py,
+over the smaller consolidate() that exists here (no ConsolidateConfig, no
+text_agrees). The behaviors: conditions fail closed, `in` is membership,
+future-known facts are missing, and only non-skip under-performers over the
+evidence floor can induce a rule, which is written `proposed` and never
+promoted.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+
+from prior.core.conditions import matches
+from prior.core.models import Attribution
+from prior.services.consolidate import MIN_EVIDENCE, consolidate, promotable
+from prior.store.sqlite import Store
+from tests.prior_factory import AGENT, case, outcome, utc
+
+WHEN = utc(2026, 12, 1, 12, 0, 0)
+LATER = WHEN + timedelta(days=30)
+
+
+def draft(condition, cases) -> str:
+    return f"Synthetic rule for {condition}. Evidence: {len(cases)} settled cases. Not promoted."
+
+
+class ConditionShapeTests(unittest.TestCase):
+    def test_a_missing_fact_does_not_match_and_does_not_raise(self) -> None:
+        condition = {"all": [{"fact": "top10_holders_pct", "op": ">", "value": 60}]}
+        self.assertFalse(matches(condition, {}, WHEN))
+        self.assertFalse(matches(condition, {"top10_holders_pct": None}, WHEN))
+        self.assertFalse(matches(condition, {"liquidity_usd": 10}, WHEN))
+        self.assertFalse(matches(condition, {"top10_holders_pct": "high"}, WHEN))
+        self.assertFalse(matches(None, {"top10_holders_pct": 80}, WHEN))
+
+    def test_all_fails_closed_when_one_branch_is_missing(self) -> None:
+        condition = {
+            "all": [
+                {"fact": "top10_holders_pct", "op": ">", "value": 60},
+                {"fact": "liquidity_usd", "op": ">", "value": 1000},
+            ]
+        }
+        self.assertTrue(matches(condition, {"top10_holders_pct": 80, "liquidity_usd": 2000}, WHEN))
+        self.assertFalse(matches(condition, {"top10_holders_pct": 80}, WHEN))
+        self.assertFalse(matches({"all": []}, {"top10_holders_pct": 80}, WHEN))
+        self.assertFalse(matches({"all": "yes"}, {"top10_holders_pct": 80}, WHEN))
+
+    def test_any_matches_when_one_branch_is_present(self) -> None:
+        condition = {
+            "any": [
+                {"fact": "top10_holders_pct", "op": ">", "value": 60},
+                {"fact": "liquidity_usd", "op": "<", "value": 500},
+            ]
+        }
+        self.assertTrue(matches(condition, {"liquidity_usd": 100}, WHEN))
+        self.assertTrue(matches(condition, {"top10_holders_pct": 70}, WHEN))
+        self.assertFalse(matches(condition, {"top10_holders_pct": 10}, WHEN))
+        self.assertFalse(matches({"any": []}, {"top10_holders_pct": 80}, WHEN))
+
+    def test_not_inverts_and_propagates_missing(self) -> None:
+        condition = {"not": {"fact": "top10_holders_pct", "op": ">", "value": 60}}
+        self.assertTrue(matches(condition, {"top10_holders_pct": 10}, WHEN))
+        self.assertFalse(matches(condition, {"top10_holders_pct": 80}, WHEN))
+        self.assertFalse(matches(condition, {}, WHEN))
+
+    def test_in_is_membership_not_substring(self) -> None:
+        condition = {"fact": "venue", "op": "in", "value": ["jup", "raydium"]}
+        self.assertTrue(matches(condition, {"venue": "jup"}, WHEN))
+        self.assertFalse(matches(condition, {"venue": "jupiter"}, WHEN))
+        self.assertFalse(matches({"fact": "venue", "op": "in", "value": "jup"}, {"venue": "jup"}, WHEN))
+
+    def test_the_comparison_ops(self) -> None:
+        for op, held, right, expected in (
+            (">", 80, 60, True),
+            (">", 60, 60, False),
+            (">=", 60, 60, True),
+            ("<", 10, 20, True),
+            ("<=", 20, 20, True),
+            ("==", 60, 60, True),
+            ("==", 60, 60.0, True),
+            ("==", 60, 61, False),
+            ("!=", 60, 61, True),
+        ):
+            self.assertEqual(matches({"fact": "x", "op": op, "value": right}, {"x": held}, WHEN), expected, op)
+        self.assertFalse(matches({"fact": "x", "op": ">", "value": 1}, {"x": True}, WHEN))
+
+    def test_an_unknown_or_malformed_condition_does_not_match(self) -> None:
+        self.assertFalse(matches({"fact": "x", "op": "~=", "value": 1}, {"x": 2}, WHEN))
+        self.assertFalse(matches({}, {"x": 2}, WHEN))
+        self.assertFalse(matches({"fact": "x", "op": ">", "value": "high"}, {"x": 2}, WHEN))
+        self.assertFalse(matches({"fact": 3, "op": ">", "value": 1}, {"x": 2}, WHEN))
+
+    def test_a_future_known_fact_is_missing_at_the_cutoff(self) -> None:
+        condition = {"fact": "top10_holders_pct", "op": ">", "value": 60}
+        wrapped = {"top10_holders_pct": {"value": 80, "known_at": WHEN + timedelta(days=1)}}
+        self.assertFalse(matches(condition, wrapped, WHEN))
+        self.assertTrue(matches(condition, wrapped, WHEN + timedelta(days=2)))
+        self.assertFalse(matches({"fact": "x", "op": ">", "value": 1}, {"x": {"value": 5, "known_at": "not-a-time"}}, WHEN))
+
+
+class InductionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "prior.db"
+
+    def _loss(self, case_id: str, index: int, *, action: str = "buy", facts=None):
+        when = WHEN + timedelta(hours=index)
+        return case(
+            case_id,
+            when,
+            action=action,
+            facts=facts or {"top10_holders_pct": 90, "liquidity_usd": 20000, "price_usd": 1},
+        ), outcome(case_id, when + timedelta(minutes=30), label="loss").model_copy(
+            update={
+                "pnl_usd": -10.0,
+                "attribution": Attribution(benchmark="SOL", benchmark_return_pct=1.0, excess_return_pct=-5.0),
+            }
+        )
+
+    def _record(self, store: Store, pairs) -> None:
+        for item, settled in pairs:
+            store.record_case(item)
+            store.record_outcome(settled)
+
+    def test_a_short_history_proposes_nothing(self) -> None:
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, [self._loss(f"case_{index}", index) for index in range(MIN_EVIDENCE - 1)])
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.candidates_tried, 0)
+        self.assertEqual(len(result.considered), MIN_EVIDENCE - 1)
+
+    def test_a_numeric_cluster_proposes_on_its_numeric_fact(self) -> None:
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, [self._loss(f"case_{index}", index) for index in range(MIN_EVIDENCE)])
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(len(result.proposed), 1)
+        version = result.proposed[0]
+        self.assertEqual(version.status, "proposed")
+        self.assertEqual(version.effect.type, "skip")
+        self.assertEqual(version.agent_id, AGENT)
+        self.assertEqual(version.handle, "R-evidence")
+        self.assertEqual(version.condition, {"all": [{"fact": "liquidity_usd", "op": ">=", "value": 20000}]})
+        self.assertIn("liquidity_usd", version.text)
+        self.assertEqual(len(version.evidence), MIN_EVIDENCE)
+        self.assertEqual([item.status for item in store.rule_versions(LATER)], ["proposed"])
+
+    def test_a_skip_case_never_counts_as_r_evidence(self) -> None:
+        skipped = [self._loss(f"skip_{index}", index, action="skip") for index in range(MIN_EVIDENCE - 1)]
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, [*skipped, self._loss("under", MIN_EVIDENCE)])
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.candidates_tried, 0)
+        self.assertEqual(len(result.considered), MIN_EVIDENCE)
+
+    def test_an_outcome_known_after_the_cutoff_is_not_evidence(self) -> None:
+        pairs = [self._loss(f"case_{index}", index) for index in range(MIN_EVIDENCE)]
+        item, settled = pairs[-1]
+        pairs[-1] = (item, settled.model_copy(update={"known_at": LATER + timedelta(days=1)}))
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, pairs)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(len(result.considered), MIN_EVIDENCE - 1)
+
+    def test_a_cluster_that_matches_every_ordinary_price_is_not_promotable(self) -> None:
+        self.assertFalse(promotable({"all": [{"fact": "no_price_usd", "op": ">=", "value": 0}]}, WHEN))
+        self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, WHEN))
+        self.assertFalse(promotable({"all": []}, WHEN))
+        self.assertFalse(promotable({}, WHEN))
+        self.assertTrue(promotable({"all": [{"fact": "top10_holders_pct", "op": ">", "value": 60}]}, WHEN))
+
+    def test_no_price_usd_ge_zero_is_never_proposed(self) -> None:
+        pairs = [
+            self._loss(f"case_{index}", index, facts={"no_price_usd": 0})
+            for index in range(MIN_EVIDENCE)
+        ]
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, pairs)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.candidates_tried, 0)
+        self.assertEqual(store.rule_versions(LATER), ())
+
+    def test_a_price_condition_the_cluster_does_not_share_is_never_proposed(self) -> None:
+        pairs = [
+            self._loss(f"case_{index}", index, facts={"no_price_usd": 0, "price_usd": 1})
+            for index in range(MIN_EVIDENCE)
+        ]
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, pairs)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        cited = [leaf["fact"] for item in result.proposed for leaf in item.condition["all"]]
+        self.assertNotIn("no_price_usd", cited)
+        for item in result.proposed:
+            self.assertTrue(promotable(item.condition, LATER))
+            self.assertEqual(item.status, "proposed")
+
+    def test_consolidation_does_not_mutate_the_cases_it_reads(self) -> None:
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self._record(store, [self._loss(f"case_{index}", index) for index in range(MIN_EVIDENCE)])
+        before = [(item.id, item.action, dict(item.snapshot.facts)) for item in store.cases(LATER)]
+        consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        after = [(item.id, item.action, dict(item.snapshot.facts)) for item in store.cases(LATER)]
+        self.assertEqual(before, after)
+
+
+if __name__ == "__main__":
+    unittest.main()

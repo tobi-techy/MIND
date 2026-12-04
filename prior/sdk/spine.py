@@ -20,7 +20,7 @@ class SpinePort:
         self._spine.close()
 
     def record(self, body: dict[str, Any]) -> dict[str, Any]:
-        from prior.core.models import Case, Instrument, Snapshot
+        from prior.core.models import Case, Instrument, Recalled, Snapshot
 
         instrument = body.get("instrument")
         if not isinstance(instrument, dict) or not instrument.get("mint") or not instrument.get("symbol"):
@@ -42,11 +42,13 @@ class SpinePort:
             decided_at=decided,
             snapshot=snapshot,
             reasoning=body.get("reasoning"),
-            recalled=None,
+            recalled=_recalled(body["recalled"]) if body.get("recalled") else None,
             recorded_at=recorded,
             known_at=known,
             synthetic=bool(body["synthetic"]),
+            warnings=tuple(body.get("warnings") or ()),
             **({"kind": body["kind"]} if body.get("kind") else {}),
+            **({"arm": body["arm"]} if body.get("arm") else {}),
         )
         stored = self._spine.record(case)
         dumped = stored.model_dump(mode="json")
@@ -103,14 +105,14 @@ class SpinePort:
 def open_local(path: str) -> SpinePort:
     """Import Prior.local and open path. A failed import does not create a database."""
     try:
-        from prior import Prior as SpinePrior
+        from prior import PriorStore
     except ImportError as exc:
         raise SpineUnavailable(
-            "prior.Prior is not importable; pass port= to Prior.local until the store is on this branch"
+            "prior.PriorStore is not importable; pass port= to Prior.local until the store is on this branch"
         ) from exc
-    opener = getattr(SpinePrior, "local", None)
+    opener = getattr(PriorStore, "local", None)
     if opener is None:
-        raise SpineUnavailable("prior.Prior has no local")
+        raise SpineUnavailable("prior.PriorStore has no local")
     return SpinePort(opener(path))
 
 
@@ -213,6 +215,13 @@ def _recall_dict(result: Any) -> dict[str, Any]:
         "degraded": False,
         "cutoff": format_utc(result.as_of),
     }
+
+
+def _recalled(block: dict[str, Any]):
+    """The client block carries display fields the stored record does not keep."""
+    from prior.core.models import Recalled
+
+    return Recalled.model_validate({key: value for key, value in block.items() if key in Recalled.model_fields})
 
 
 def _subject_id(spine: Any, body: dict[str, Any], as_of: datetime) -> str | None:

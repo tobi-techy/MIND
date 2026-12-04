@@ -32,6 +32,7 @@ class ResolutionQuote(Protocol):
     resolved: bool
     outcome: str | None
     source: str
+    resolve_at: datetime | None
 
 
 class ResolutionSource(Protocol):
@@ -167,7 +168,14 @@ def _read_resolution(store: CaseStore, case, checkback: CheckBack, resolution: R
             return False
         _defer(store, checkback, read_at)
         return False
-    _succeed(store, checkback, read_at, resolution=quote.outcome, source=quote.source)
+    _succeed(
+        store,
+        checkback,
+        read_at,
+        resolution=quote.outcome,
+        resolve_at=getattr(quote, "resolve_at", None),
+        source=quote.source,
+    )
     return True
 
 
@@ -187,6 +195,7 @@ def _succeed(
     liquidity_usd: float | None = None,
     sol_price_usd: float | None = None,
     resolution: str | None = None,
+    resolve_at: datetime | None = None,
     source: str | None = None,
 ) -> None:
     previous = store.checkback_readings(checkback.id)
@@ -204,15 +213,22 @@ def _succeed(
         liquidity_usd=liquidity_usd,
         sol_price_usd=sol_price_usd,
         resolution=resolution,  # type: ignore[arg-type]
+        resolve_at=resolve_at,
         source=source,
         synthetic=checkback.synthetic,
-        late=read_at > as_utc(checkback.due_at) + timedelta(seconds=60),
+        late=read_at > _window_end(checkback),
     )
     store.append_checkback_reading(reading)
     try:
         _append_outcome(store, checkback.case_id, read_at)
     except Exception:
         return
+
+
+def _window_end(checkback: CheckBack) -> datetime:
+    if checkback.event_at is not None:
+        return as_utc(checkback.event_at)
+    return as_utc(checkback.due_at) + timedelta(seconds=60)
 
 
 def _defer(store: CaseStore, checkback: CheckBack, read_at: datetime) -> None:

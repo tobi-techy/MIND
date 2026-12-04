@@ -205,6 +205,7 @@ class CheckBackReading(PriorModel):
     liquidity_usd: float | None = None
     sol_price_usd: float | None = None
     resolution: Literal["yes", "no"] | None = None
+    resolve_at: UtcDateTime | None = None
     source: str | None = None
     error: str | None = None
     next_retry_at: UtcDateTime | None = None

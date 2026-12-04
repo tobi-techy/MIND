@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from prior.core.models import Case, CheckBack, CheckBackReading, Outcome
 from prior.core.time import as_utc
 from prior.services.benchmark import attribute
@@ -72,7 +74,7 @@ def settle_from_readings(
         notional = case.size.quote_amount if case.size is not None else None
         if notional is not None:
             counterfactual = notional * move
-    settled_at = as_utc(primary_reading.due_at)
+    settled_at = _settled_at(case, primary_reading)
     if known_at < settled_at:
         raise NotSettleable("known_at cannot be earlier than the horizon")
     return Outcome(
@@ -114,6 +116,16 @@ def _as_checkback(case: Case, reading: CheckBackReading) -> CheckBack:
         source=reading.source,
         synthetic=reading.synthetic,
     )
+
+
+def _settled_at(case: Case, reading: CheckBackReading) -> datetime:
+    observed = as_utc(reading.known_at)
+    if case.kind != "prediction":
+        return as_utc(reading.due_at)
+    if reading.resolve_at is None:
+        return observed
+    resolved = as_utc(reading.resolve_at)
+    return resolved if resolved <= observed else observed
 
 
 def _entry(case: Case) -> float | None:

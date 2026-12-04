@@ -188,14 +188,14 @@ prior.record("skip", instrument=token, facts=facts, recall=mem,
 
 ## Quickstart
 
-Needs Python 3.11 or newer. `pip install -e .` installs pydantic 2.14.4, fastapi 0.165.0, and uvicorn 0.55.0, pinned from PyPI on 3 Dec 2026.
+Needs Python 3.11 or newer. `pip install prior-sdk` installs pydantic 2.14.4, fastapi 0.165.0, and uvicorn 0.55.0, pinned from PyPI on 3 Dec 2026.
 
 ```bash
-git clone https://github.com/tobi-techy/MIND.git
-cd MIND
 python -m venv .venv && source .venv/bin/activate
-pip install -e .
+pip install prior-sdk
 ```
+
+To work on Prior itself, clone this repository and run `pip install -e .` instead.
 
 ### Record and recall (local mode)
 
@@ -244,7 +244,7 @@ It records a Case, recalls it, then sneaks in a rule from the future. The replay
 
 `kind` is `spot`, `prediction` or `perp`. `action` is one of `buy`, `sell`, `skip`, `bet_yes`, `bet_no`, `open_long`, `open_short` or `close`.
 
-A hosted client (`Prior(api_key=...)`) is in the SDK and will point at the `/v1` API once that lands. The TypeScript client is `prior-sdk` in `sdk/`. It wraps this API and does not open a second store.
+A hosted client (`Prior(api_key=...)`) is in the SDK and will point at the `/v1` API once that lands. The TypeScript client is `prior-sdk` on npm (`npm install prior-sdk`), sourced in `sdk/`. It wraps this API and does not open a second store.
 
 ---
 
@@ -262,7 +262,7 @@ python -m prior.cli replay <case_id> --audit
 python -m prior.cli leak-test
 ```
 
-- After `pip install -e .`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.
+- After `pip install prior-sdk`, replay also works as `prior replay <case_id> --audit --db ./prior.db`.
 - `prior checkbacks run --db ./prior.db` reads due check-backs and appends outcome versions. It needs `COINGECKO_API_KEY`. CoinGecko onchain price is a live pool price, not a historical candle, and the command does not invent one. `known_at` is the time the read returns.
 - `python -m prior.api --db ./prior.db` serves the same SQLite file. Reads take `as_of` and go through `visible_at`. Lists return `{items, next_cursor}`. Keys use `pr_live_` and `pr_test_`. Only the hash is stored. Postgres waits. There is no second database.
 - Add `--json` to any command for scripts.

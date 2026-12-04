@@ -1,0 +1,163 @@
+"""stdio MCP server. Legacy initialize and 2026-07-28 discovery, same tools either way."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from typing import Any, TextIO
+
+from prior.core.errors import PriorError
+from prior.mcp.tools import TOOLS, call_tool
+from prior.store import Store
+
+LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+MODERN_VERSION = "2026-07-28"
+SUPPORTED = (*LEGACY_VERSIONS, MODERN_VERSION)
+PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+_SECRET = re.compile(r"pr_(?:live|test)_[A-Za-z0-9_\-]{8,}")
+SERVER_INFO = {"name": "prior-mcp", "version": "0.1.0"}
+INSTRUCTIONS = (
+    "Prior reads and writes one local store. prior_recall advises; it does not decide. "
+    "prior_propose_rule appends a proposed version and does not promote. "
+    "A proposal is not a current rule. Pass as_of. Do not invent tokens, prices, or outcomes."
+)
+
+
+def serve(store: Store, stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
+    incoming = stdin if stdin is not None else sys.stdin
+    outgoing = stdout if stdout is not None else sys.stdout
+    for line in incoming:
+        if not line.strip():
+            continue
+        response = handle(store, line)
+        if response is None:
+            continue
+        outgoing.write(_dump(response) + "\n")
+        outgoing.flush()
+
+
+def handle(store: Store, raw: str) -> dict[str, Any] | None:
+    try:
+        message = json.loads(raw)
+    except json.JSONDecodeError:
+        return _error(None, -32700, "Parse error")
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
+        return _error(_id(message), -32600, "Invalid Request")
+    method = message["method"]
+    if "id" not in message:
+        return None
+    request_id = message["id"]
+    params = message.get("params") or {}
+    if not isinstance(params, dict):
+        return _error(request_id, -32602, "Invalid params")
+    version = _requested_version(params)
+    if version is not None and version not in SUPPORTED:
+        return _error(
+            request_id,
+            -32022,
+            "Unsupported protocol version",
+            {"supported": list(SUPPORTED), "requested": version},
+        )
+    if method == "initialize":
+        return _result(request_id, _initialize(params))
+    if method == "server/discover":
+        return _result(request_id, _discover())
+    if method == "ping":
+        return _result(request_id, {})
+    if method == "tools/list":
+        body: dict[str, Any] = {"tools": [TOOLS[name] for name in TOOLS]}
+        if version == MODERN_VERSION:
+            body["resultType"] = "complete"
+        return _result(request_id, body)
+    if method == "tools/call":
+        return _result(request_id, _call(store, params, modern=version == MODERN_VERSION))
+    return _error(request_id, -32601, "Method not found")
+
+
+def _initialize(params: dict[str, Any]) -> dict[str, Any]:
+    requested = params.get("protocolVersion")
+    version = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[-1]
+    return {
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": SERVER_INFO,
+        "instructions": INSTRUCTIONS,
+    }
+
+
+def _discover() -> dict[str, Any]:
+    return {
+        "resultType": "complete",
+        "supportedVersions": [MODERN_VERSION, LEGACY_VERSIONS[-1]],
+        "capabilities": {"tools": {}},
+        "instructions": INSTRUCTIONS,
+        "_meta": {"io.modelcontextprotocol/serverInfo": SERVER_INFO},
+    }
+
+
+def _call(store: Store, params: dict[str, Any], *, modern: bool) -> dict[str, Any]:
+    name = params.get("name")
+    if not isinstance(name, str) or not name:
+        return _tool_error("tool name is required", "invalid_request", "name", modern=modern)
+    arguments = params.get("arguments") or {}
+    if _SECRET.search(json.dumps(arguments, default=str)):
+        return _tool_error("refusing a value that looks like an API key", "invalid_request", None, modern=modern)
+    try:
+        payload = call_tool(store, name, arguments)
+    except PriorError as exc:
+        return _tool_error(str(exc), exc.type, exc.field, modern=modern)
+    except (KeyError, TypeError, ValueError) as exc:
+        return _tool_error(str(exc), "invalid_request", None, modern=modern)
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    if _SECRET.search(text):
+        return _tool_error("refusing to return a result that contains a key", "invalid_request", None, modern=modern)
+    body: dict[str, Any] = {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": payload,
+        "isError": False,
+    }
+    if modern:
+        body["resultType"] = "complete"
+    return body
+
+
+def _tool_error(message: str, error_type: str, field: str | None, *, modern: bool) -> dict[str, Any]:
+    payload = {"error": {"type": error_type, "message": message, "field": field}}
+    body: dict[str, Any] = {
+        "content": [{"type": "text", "text": json.dumps(payload, separators=(",", ":"))}],
+        "structuredContent": payload,
+        "isError": True,
+    }
+    if modern:
+        body["resultType"] = "complete"
+    return body
+
+
+def _requested_version(params: dict[str, Any]) -> str | None:
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return None
+    version = meta.get(PROTOCOL_VERSION_KEY)
+    return version if isinstance(version, str) else None
+
+
+def _result(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _error(request_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
+
+
+def _id(message: Any) -> Any:
+    if isinstance(message, dict):
+        return message.get("id")
+    return None
+
+
+def _dump(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=True)

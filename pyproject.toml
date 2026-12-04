@@ -17,6 +17,7 @@ readme = "README.md"
 [project.scripts]
 prior-checklist = "prior.checklist.__main__:main"
 prior = "prior.__main__:main"
+prior-mcp = "prior.mcp.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["prior*", "console*"]

@@ -38,6 +38,7 @@ from prior.adapters.jupiter_predict import (
     parse_market,
     select_markets,
     spot_from_env,
+    tier_from_env,
     window_end,
 )
 from prior.adapters.prices.coingecko import CoinGeckoOnchainPrice
@@ -357,12 +358,17 @@ def case_id(arm: str, subject: str, *, stamp: datetime | None = None) -> str:
     return f"{ARM_PREFIX[arm]}_{digest}"
 
 
+def coin_gecko_tier() -> str:
+    """One tier for both CoinGecko sources in a tick; the demo loop keeps its demo default."""
+
+    return tier_from_env("demo")
+
+
 def open_memecoin_source() -> CoinGeckoOnchainPrice | None:
     api_key = os.environ.get("COINGECKO_API_KEY", "").strip()
     if not api_key:
         return None
-    tier = os.environ.get("COINGECKO_TIER", "demo")
-    return CoinGeckoOnchainPrice(api_key, tier=tier)
+    return CoinGeckoOnchainPrice(api_key, tier=coin_gecko_tier())
 
 
 @dataclass(frozen=True)
@@ -872,7 +878,7 @@ def run_tick(
             store,
             jupiter,
             now=clock(),
-            sol=spot_from_env(UrlTransport(), clock),
+            sol=spot_from_env(UrlTransport(), clock, tier=coin_gecko_tier()),
             spot=spot,
             prior=hosted if hosted is not None else LocalPrior(store),
         )

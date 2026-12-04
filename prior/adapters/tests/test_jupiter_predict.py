@@ -38,6 +38,7 @@ from prior.adapters.jupiter_predict import (
     case_id_for,
     coingecko_spot_url,
     spot_from_env,
+    tier_from_env,
     decide,
     facts_for,
     live_cycle,
@@ -693,6 +694,12 @@ class LiveCycleTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.dir.cleanup()
 
+    def test_a_rejected_tier_never_opens_the_store(self) -> None:
+        with self.assertRaises(ValueError):
+            live_cycle(self.db, transport=MapTransport({}), api_key="cg-key", tier="free")
+        self.assertFalse(self.db.exists())
+        self.assertFalse(self.db.parent.exists())
+
     def test_one_tick_records_both_arms_and_reexplains_them(self) -> None:
         close = int(parse_utc("2026-12-07T18:00:00Z").timestamp())
         routes = {
@@ -800,6 +807,29 @@ class SpotTests(unittest.TestCase):
         price, _ = spot.sol_usd()
         self.assertEqual(price, 70.48)
         self.assertEqual(transport.calls, [(COINGECKO_SPOT, None)])
+
+    def test_spot_from_env_takes_an_explicit_tier_over_the_environment(self) -> None:
+        transport = KeyedTransport(self.PRICE)
+        with patch.dict(os.environ, {COINGECKO_KEY_ENV: "cg-key", COINGECKO_TIER_ENV: "demo"}):
+            spot = spot_from_env(transport, lambda: T0, tier="pro")
+        price, _ = spot.sol_usd()
+        self.assertEqual(price, 70.48)
+        self.assertEqual(
+            transport.calls,
+            [
+                (
+                    "https://pro-api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd",
+                    {"x-cg-pro-api-key": "cg-key"},
+                )
+            ],
+        )
+
+    def test_tier_from_env_falls_back_only_when_the_setting_is_blank(self) -> None:
+        with patch.dict(os.environ, {COINGECKO_TIER_ENV: ""}):
+            self.assertEqual(tier_from_env(), "pro")
+            self.assertEqual(tier_from_env("demo"), "demo")
+        with patch.dict(os.environ, {COINGECKO_TIER_ENV: "demo"}):
+            self.assertEqual(tier_from_env(), "demo")
 
     def test_spot_url_follows_the_tier_bases(self) -> None:
         self.assertEqual(

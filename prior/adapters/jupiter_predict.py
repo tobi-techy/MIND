@@ -569,14 +569,25 @@ def coingecko_spot_headers(tier: str, api_key: str) -> dict[str, str]:
     return {name: api_key}
 
 
-def spot_from_env(transport: Transport | KeyedTransport, now: Clock) -> CoinGeckoSpot:
+def tier_from_env(default: str = "pro") -> str:
+    """The configured CoinGecko tier, or the caller's default when it is unset or blank."""
+
+    return os.environ.get(COINGECKO_TIER_ENV, "").strip() or default
+
+
+def spot_from_env(
+    transport: Transport | KeyedTransport,
+    now: Clock,
+    *,
+    tier: str | None = None,
+) -> CoinGeckoSpot:
     """Spot source wired to the configured key. Falls back to the keyless public host."""
 
     return CoinGeckoSpot(
         transport,
         now,
         api_key=os.environ.get(COINGECKO_KEY_ENV, ""),
-        tier=os.environ.get(COINGECKO_TIER_ENV, "").strip() or "pro",
+        tier=tier_from_env() if tier is None else tier,
     )
 
 
@@ -859,16 +870,16 @@ def live_cycle(
     tier: str | None = None,
 ) -> dict[str, Any]:
     path = db_path or Path(os.environ.get("PRIOR_JUPITER_DB", DEFAULT_DB))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    store = Store(path)
     clock = lambda: datetime.now(timezone.utc)
     transport = transport or UrlTransport()
     spot = CoinGeckoSpot(
         transport,
         clock,
         api_key=os.environ.get(COINGECKO_KEY_ENV, "") if api_key is None else api_key,
-        tier=(os.environ.get(COINGECKO_TIER_ENV, "").strip() or "pro") if tier is None else tier,
+        tier=tier_from_env() if tier is None else tier,
     )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = Store(path)
     try:
         summary = run_cycle(
             store,

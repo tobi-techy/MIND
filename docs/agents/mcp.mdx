@@ -1,6 +1,6 @@
 ---
 title: "Prior MCP server"
-description: "Serve the Prior tools to Claude, Cursor, Codex and any MCP client over streamable HTTP at /mcp or over stdio."
+description: "Serve the ten Prior tools to Claude, Cursor, Codex and any MCP client over stdio, or over streamable HTTP at /mcp on the API you run yourself."
 icon: "plug"
 ---
 
@@ -12,31 +12,43 @@ It advises. It never signs, never sends a trade and never invents a price or an 
 
 | Transport | Where | Key |
 |---|---|---|
-| Streamable HTTP | `POST https://api.prior.dev/mcp` | `Authorization: Bearer pr_test_...` or `pr_live_...` |
-| stdio | `python -m prior.mcp --db ./prior.db` | none, it reads your local database |
+| Streamable HTTP | `POST /mcp` on the API you run (`python -m prior.api`) | `Authorization: Bearer pr_test_...` or `pr_live_...` |
+| stdio | `prior-mcp --db ./prior.db` | none, it reads your local database |
 
-Both answer the same messages. The HTTP endpoint takes `POST` only: any other method is `405` with `Allow: POST`, a notification is `202` with no body, and a `tools/call` result carries the decision in `structuredContent` and its trace in `X-Prior-Trace-Id`.
+Both answer the same messages against the same store. Use the HTTP transport when several agents share one store. Use stdio when the store is a file on the same machine, where there is no key and no quota.
 
-Use the HTTP endpoint when several agents share one store. Use stdio when the store is a file on the same machine, where there is no key and no quota.
+<Warning>
+There is no hosted Prior URL to point at yet. The HTTP transport is mounted by the API you start yourself, at `http://127.0.0.1:8000/mcp` with the default flags, and it speaks plain HTTP with no TLS of its own.
+</Warning>
+
+## The HTTP transport
+
+`POST /mcp` accepts JSON-RPC and nothing else: any other method is `405` with `Allow: POST`, a notification is `202` with no body, and a `tools/call` result carries the decision in `structuredContent` and its trace in an `X-Prior-Trace-Id` response header. Both `/mcp` and `/mcp/` are mounted.
+
+The key decides the agent. A well-formed `pr_` token the store has never issued is adopted as its own stable agent on first use, with the `read`, `recall` and `record` scopes, so there is no separate signup step. Sending an `agent_id` that belongs to another key is refused with `403 forbidden_scope`, and a key without the tool's scope is refused before the tool runs. A missing or revoked key is `401` with `WWW-Authenticate: Bearer`.
+
+Every executed tool call leaves one audit row under `/mcp/{tool}`. A refused or failed call spends nothing and leaves none.
 
 ## The ten tools
 
-| Tool | Scope | Does |
-|---|---|---|
-| `prior_check` | `recall` `record` | Call before every trade. Decides `proceed`, `skip` or `size_down`, writes the Case with its recall attached |
-| `prior_log` | `record` | Call after the trade. Appends one execution version to the Case `prior_check` returned |
-| `prior_recall` | `recall` | Rules visible at `as_of`, plus whether the settled cases say skip. Reads only |
-| `prior_record_case` | `record` | Append a Case you decided yourself |
-| `prior_list_cases` | `read` | Cases one agent can see at `as_of`, paged |
-| `prior_rules` | `read` | Rule versions one agent can see at `as_of`, paged |
-| `prior_get_rule` | `read` | One rule's versions at `as_of`, and which one is current |
-| `prior_propose_rule` | `record` | Append a proposed rule version. Never promotes it |
-| `prior_approve_rule` | `record` | Promote a proposed version to current, replacing the one it replaces |
-| `prior_reject_rule` | `record` | Reject a proposed version so recall never uses it |
+| Tool | Scope | Does | Requires |
+|---|---|---|---|
+| `prior_check` | `recall` `record` | Call before every trade. Decides `proceed`, `skip` or `size_down`, writes the Case with its recall attached | `agent_id`, `trade` |
+| `prior_log` | `record` | Call after the trade. Appends one execution version to the Case | `agent_id`, `case_id`, `execution` |
+| `prior_recall` | `recall` | Rules visible at `as_of`, plus whether the settled cases say skip. Reads only | `agent_id`, `snapshot`, `as_of` |
+| `prior_record_case` | `record` | Append a Case you decided yourself | `agent_id`, `action`, `instrument`, `decided_at`, `snapshot`, `recorded_at`, `synthetic` |
+| `prior_list_cases` | `read` | Cases one agent can see at `as_of`, paged. Filters: `kind`, `action`, `symbol`, `mint`, `subject_id`, `from`, `to` | `agent_id`, `as_of` |
+| `prior_rules` | `read` | Rule versions one agent can see, paged | `agent_id` |
+| `prior_get_rule` | `read` | One rule's versions at `as_of`, and which one is current | `agent_id`, `rule_id`, `as_of` |
+| `prior_propose_rule` | `record` | Append a proposed rule version. Never promotes it | `agent_id`, `handle`, `condition`, `effect`, `text`, `evidence`, `known_at`, `valid_from`, `synthetic` |
+| `prior_approve_rule` | `record` | Promote the newest proposed version to current, replacing the one it replaces | `agent_id`, `rule_id` |
+| `prior_reject_rule` | `record` | Revoke a proposed version so recall never uses it | `agent_id`, `rule_id` |
 
-Every read takes `as_of` and answers from what was known at that time. `prior_check` defaults its cutoff to `trade.snapshot.seen_at`, and refuses a snapshot seen after `as_of`. `prior_rules` defaults `as_of` to now.
+`prior_recall`, `prior_list_cases` and `prior_get_rule` require `as_of`: a missing one is an error, so the agent cannot read past its own decision time. `prior_rules` defaults its cutoff to now. `prior_check` defaults its cutoff to `trade.snapshot.seen_at` and refuses a snapshot seen after `as_of`.
 
-The key decides the agent. Sending an `agent_id` that belongs to another key is refused with `403 forbidden_scope`, and a key without the tool's scope is refused before the tool runs.
+`prior_check` returns the decision, the size multiplier, the rules that fired, up to three similar cases, any warnings and the `case_id` it wrote. A warning names each fact whose `known_at` falls after the cutoff, because the check treated it as missing.
+
+`prior_record_case` refuses `recalled`, `outcome`, `execution` and `check_backs`: those come from the store, not from an agent. `prior_propose_rule` refuses a condition that would match every priced token.
 
 ## What the agent is told
 
@@ -46,7 +58,7 @@ The server returns these instructions verbatim on `initialize`:
 
 ## Quota
 
-The hosted endpoint allows 500 `prior_check` calls per key per UTC day. The 501st is refused with HTTP `429` and a `quota_exceeded` error, the refusal is ledgered, and `checks_remaining` on every earlier result counts down to it. Failed checks spend nothing. stdio has no quota.
+The HTTP transport allows 500 `prior_check` calls per key per UTC day. The 501st is refused with HTTP `429` and a `quota_exceeded` error, `checks_remaining` on every earlier result counts down to it, and only successful checks are counted. stdio has no quota.
 
 ## Errors
 
@@ -60,7 +72,7 @@ A refusal before the tool runs is an HTTP status with the same envelope the REST
 
 ## Connect a client
 
-Claude Code, Cursor and Codex point at the hosted endpoint. Replace `pr_test_...` with your key; a well-formed key the store has never seen is adopted as its own agent on first use, so there is no separate signup step. Claude Desktop launches a local process instead, so its block runs the stdio server against a database on your disk, with no key and no quota.
+Claude Desktop launches a local process, so its block runs the stdio server against a database on your disk, with no key and no quota. Clients that speak HTTP MCP point at the endpoint you serve, with the key in a header.
 
 ```json Claude Desktop (claude_desktop_config.json)
 {
@@ -74,7 +86,7 @@ Claude Code, Cursor and Codex point at the hosted endpoint. Replace `pr_test_...
 ```
 
 ```bash Claude Code
-claude mcp add --transport http prior https://api.prior.dev/mcp \
+claude mcp add --transport http prior http://127.0.0.1:8000/mcp \
   --header "Authorization: Bearer pr_test_..."
 ```
 
@@ -82,7 +94,7 @@ claude mcp add --transport http prior https://api.prior.dev/mcp \
 {
   "mcpServers": {
     "prior": {
-      "url": "https://api.prior.dev/mcp",
+      "url": "http://127.0.0.1:8000/mcp",
       "headers": {"Authorization": "Bearer pr_test_..."}
     }
   }
@@ -91,11 +103,21 @@ claude mcp add --transport http prior https://api.prior.dev/mcp \
 
 ```toml Codex (~/.codex/config.toml)
 [mcp_servers.prior]
-url = "https://api.prior.dev/mcp"
+url = "http://127.0.0.1:8000/mcp"
 bearer_token_env_var = "PRIOR_KEY"
 ```
 
 Keep the key out of a committed file. Read it from the environment your client already starts with, and never put it in `facts` or `reasoning`: the server refuses any value that looks like a `pr_` key.
+
+## Run stdio without a config file
+
+`prior-mcp` ships with `pip install prior-sdk`. `--db` defaults to `PRIOR_DB`, and without either the server exits with `2`.
+
+```bash
+prior-mcp --db ./prior.db
+```
+
+`python -m prior.mcp --db ./prior.db` does the same.
 
 ## Local, without a server
 
@@ -117,3 +139,5 @@ print(decision.decision_hint, decision.trace_id)
 ```
 
 Same store, same deterministic policy, no HTTP. See [Quickstart](/get-started/quickstart) for the full loop.
+
+To let your agent search these docs as well, add the [docs MCP](/agents/llms).

@@ -2,12 +2,7 @@
 title: "Check-backs and outcomes"
 description: "After every decision, Prior looks at the market again on a schedule and settles the case with a label such as win, loss, dump_avoided or runner_missed."
 icon: "timer"
-tag: "In review"
 ---
-
-<Warning>
-The check-back service is in review (PR #9) and the runner that settles due cases on a schedule is next. Outcome labels and the `Outcome` model already exist on `main`.
-</Warning>
 
 **In short:** a decision isn't good or bad when you make it. Prior goes back later and finds out.
 
@@ -37,9 +32,21 @@ A failed read retries three times (60s, 5m, 15m), then stays `failed` until some
 
 Every check-back writes a **new outcome version**. The 1h result doesn't get overwritten at 24h. Each version has its own `settled_at` and `known_at`, so a replay sees exactly the outcomes that existed at the time.
 
+## Run the check-backs
+
+The runner reads every check-back that is due and settles the case. Spot prices come from CoinGecko's onchain token price by mint, so set `COINGECKO_API_KEY` first. Without it, the command exits with `2` instead of inventing a price.
+
+```bash
+export COINGECKO_API_KEY=...
+python -m prior.cli checkbacks run --db ./prior.db
+python -m prior.cli checkbacks watch --db ./prior.db --interval 60
+```
+
+`run` does one pass. `watch` repeats every `--interval` seconds. Both print how many check-backs ran, settled, failed and were skipped. The command reads spot prices only, so perp and prediction check-backs are skipped.
+
 ## Record one by hand
 
-Until the runner ships, you can settle a case yourself through the store:
+You can also settle a case yourself through the store:
 
 ```python
 from datetime import datetime, timezone

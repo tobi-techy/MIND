@@ -10,19 +10,32 @@ Prior is being built in the open for the Solana Perps and Prediction hackathon. 
 |---|---|
 | Store, `visible_at`, replay audit, leak sweep | Merged · #6 |
 | Python SDK and CLI | Merged · #11 |
-| One shared model package | In review · #14 |
-| Adapters: Jupiter and custom | In review · #8 |
-| Check-backs and settlement | In review · #9 |
-| Consolidation | In review · #12 |
-| Walk-forward eval | In review · #10 |
-| Console client | In review · #7 |
-| REST API and keys | Next |
-| Check-back runner | Next |
-| Jupiter Predict adapter | Next |
-| Console | Designed, wiring next |
-| MCP server | Planned |
+| One shared model package | Merged · #14 |
+| Adapters: Jupiter and custom | Merged · #8 |
+| Check-backs and settlement | Merged · #14 |
+| Consolidation | Merged · #12 |
+| Walk-forward eval | Merged · #14 |
+| Console client | Merged · #14 |
+| REST API and keys | Self-hosted server merged · #14, #22, #24. Hosted API next |
+| Check-back runner | Merged · #14 |
+| Jupiter Predict adapter | Merged · #16 |
+| Learning gate and kill switch | Merged · #23 |
+| TypeScript client | Merged · #19 |
+| PyPI and npm packages, 0.1.0 | Merged · #20 |
+| Console | API merged · #22, UI wiring next |
+| MCP server | Merged · #18 |
 
 ## Changelog
+
+<Update label="4 Dec 2026" description="One package, MCP, adapters and 0.1.0">
+- One package and one store: shared models, check-backs and settlement, the check-back runner, the walk-forward eval, the console client and a self-hosted FastAPI server (#14).
+- Jupiter and custom record adapters (#8) and the Jupiter Predict adapter (#16).
+- Consolidation proposes rule versions from settled cases (#12).
+- Learning gate: five eval arms and the automatic kill switch (#23).
+- `prior-mcp`, a local stdio MCP server with five tools (#18).
+- TypeScript client (#19) and the 0.1.0 release as `prior-sdk` on PyPI and npm (#20).
+- Console API routes (#22), an `Idempotency-Key` replay fix (#24) and a prediction `settled_at` fix (#27).
+</Update>
 
 <Update label="3 Dec 2026" description="Store, SDK and CLI">
 - Append-only SQLite store with `visible_at(T)`, lineage checks and the lookahead audit (#6).

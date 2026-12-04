@@ -320,34 +320,50 @@ Does memory actually help? Prior answers that with a **walk-forward eval** over 
 The report lists every decision where the arms disagree, with the real outcome beside it. It doesn't name a winner for you.
 
 <!-- replay-set:start -->
-Prior replay set, 542 cases, Sep to Nov 2026. 542 of them settled, read as of 2026-12-04T13:11:21.346415Z.
+Prior replay set, 542 cases, Sep to Nov 2026. 542 of them settled, one render at 2026-12-04T23:33:45.739841Z on commit `2f604c1`, store fingerprint `9b2cc974b05d70b3`.
 
-| Agent | Arm | Cases | Skips | Mean excess when proceed (%) |
-|---|---|---|---|---|
-| `ag_replay_prediction` | `no_memory` | 36 | 0 | 33.2021 |
-| `ag_replay_prediction` | `raw_notes` | 36 | 0 | 33.2021 |
-| `ag_replay_prediction` | `rules_no_checkback` | 36 | 0 | 33.2021 |
-| `ag_replay_prediction` | `prior` | 36 | 0 | 33.2021 |
-| `ag_replay_prediction` | `shuffled` | 36 | 0 | 33.2021 |
-| `ag_replay_spot` | `no_memory` | 506 | 0 | 0.0788971 |
-| `ag_replay_spot` | `raw_notes` | 506 | 0 | 0.0788971 |
-| `ag_replay_spot` | `rules_no_checkback` | 506 | 0 | 0.0788971 |
-| `ag_replay_spot` | `prior` | 506 | 393 | -0.325771 |
-| `ag_replay_spot` | `shuffled` | 506 | 0 | 0.0788971 |
+| Agent | Arm | Cases | Skips | Mean excess when proceed (%) | Rules active | Rule versions |
+|---|---|---|---|---|---|---|
+| `ag_replay_prediction` | `no_memory` | 36 | 0 | 33.2021 | 0 | 0 |
+| `ag_replay_prediction` | `raw_notes` | 36 | 0 | 33.2021 | 0 | 0 |
+| `ag_replay_prediction` | `rules_no_checkback` | 36 | 0 | 33.2021 | 0 | 0 |
+| `ag_replay_prediction` | `prior` | 36 | 0 | 33.2021 | 0 | 0 |
+| `ag_replay_prediction` | `shuffled` | 36 | 0 | 33.2021 | 0 | 0 |
+| `ag_replay_spot` | `no_memory` | 506 | 0 | 0.0788971 | 0 | 0 |
+| `ag_replay_spot` | `raw_notes` | 506 | 78 | -0.0161965 | 3 | 5 |
+| `ag_replay_spot` | `rules_no_checkback` | 506 | 0 | 0.0788971 | 0 | 0 |
+| `ag_replay_spot` | `prior` | 506 | 467 | -0.882292 | 4 | 34 |
+| `ag_replay_spot` | `shuffled` | 506 | 78 | -0.0161965 | 3 | 5 |
 
-| Agent | Metric | `prior - no_memory` | Dropped pairs | 95% CI |
-|---|---|---|---|---|
-| `ag_replay_prediction` | paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped | 0 | 0 | [0, 0] |
-| `ag_replay_spot` | paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped | -0.151648 | 0 | [-0.820938, 0.529609] |
+`prior - no_memory` per set, in % per case, the same read the harness makes of a whole walk: the memory arm's settled excess against the same policy with no memory, where a refused case is a position never taken and so earns zero. Intervals are 1000 block bootstrap resamples by decision day at 95%.
 
-Replay audit over the full set: 542 cases, 0 lookahead violations, passed true. Leak sweep: 544 cutoffs, 0 violations, passed true.
+| Agent | Set | Cases | Refusals | `prior - no_memory` (%) | 95% CI |
+|---|---|---|---|---|---|
+| `ag_replay_prediction` | whole set | 36 | 0 | 0 | [0, 0] |
+| `ag_replay_prediction` | tuning weeks | 29 | 0 | 0 | [0, 0] |
+| `ag_replay_prediction` | held-out weeks | 7 | 0 | 0 | [0, 0] |
+| `ag_replay_spot` | whole set | 506 | 467 | -0.1469 | [-0.817781, 0.534473] |
+| `ag_replay_spot` | tuning weeks | 405 | 366 | -0.196744 | [-1.34244, 0.724148] |
+| `ag_replay_spot` | held-out weeks | 101 | 101 | 0.0529706 | [-0.738779, 2.3299] |
 
-The arms disagree on 393 decisions; `evals/report.json` lists each case id with its real outcome and excess beside it.
+The cut is the walk's own: the last 20% of each set by decision time, so no other week range was tried and none was chosen to move a sign.
+
+The arms disagree on 467 decisions; `evals/report.json` lists each case id with its real outcome and excess beside it, and the three example changes with the rule id and the evidence ids that fired.
 
 Every case names 1048 decision-time sources and 542 outcome sources by public url and timestamp in `evals/dataset.json`. Data by Coingecko API.
 
-`ag_replay_prediction`: the five arms take the same decision on all 36 cases, so there is nothing to separate here.
-`ag_replay_spot`: `prior` is -0.151648 points per case against `no_memory`, interval [-0.820938, 0.529609], so the interval spans zero and this set does not separate the two arms. The arms disagree on 393 of 506 decisions.
+Replay audit over the full set: 542 cases, 0 lookahead violations, passed true. Leak sweep: 544 cutoffs, 0 violations, passed true.
+
+`ag_replay_prediction`: over the held-out weeks, 7 cases from 2026-11-21T10:56:16.099000Z to 2026-11-29T17:04:59.812000Z with 0 of them refused, `prior` reads 0 points per case against `no_memory`, interval [0, 0], so the interval spans zero and this window does not separate the two arms. In the tuning weeks the same read is 0, interval [0, 0], so the interval spans zero and this window does not separate the two arms. The whole set reads 0, interval [0, 0], with 0 of 36 cases refused.
+
+`ag_replay_spot`: over the held-out weeks, 101 cases from 2026-11-16T00:00:00Z to 2026-11-30T00:00:00Z with 101 of them refused, `prior` reads 0.0529706 points per case against `no_memory`, interval [-0.738779, 2.3299], so the interval spans zero and this window does not separate the two arms. In the tuning weeks the same read is -0.196744, interval [-1.34244, 0.724148], so the interval spans zero and this window does not separate the two arms. The whole set reads -0.1469, interval [-0.817781, 0.534473], with 467 of 506 cases refused.
+
+`ag_replay_prediction`: `prior` refused nothing on this set, 0 skips over 36 cases, so there is no refuser to split. The gate priced no condition for it on this set: 0 candidates, 0 refused. At the one-case evidence floor `raw_notes` priced 5 and refused 5 (fdr 4, interval 5, no_holdout 5, undoing 2). Across 36 consolidations its gate priced 0 conditions, refused 0, and the consolidator proposed 0 rule versions. It registers one candidate per numeric fact the losers share, deduped by the set of cases it fires on, and passes over a condition that already answers every case considered, so a book derived only from losses registers no candidate and the family is empty at any size.
+
+`ag_replay_spot`: `prior` skipped 467 of 506 cases, and 41 neighbour evidence with no rule named and 426 of them a memory rule refusing on its evidence. In the tuning weeks a rule refused 325 cases: 178 of those went on to lose and 147 went on to run, so the refusal was right on 178 and wrong on 147; in the held-out weeks it refused every one of the 101 cases and 50 of them ran. The 101 cases it refused in the held-out weeks returned a mean -0.0529706% per case, which is what refusing them gave up. `rule_R-history_points_7d-ge-143` names a level: a threshold struck at a level of a series that trends upward ends up measuring the calendar, and here it covers the whole held-out window. By name: `rule:R-history_points_7d-ge-143` refused 423, `neighbour:loss` refused 41, `rule:R-sol_price_usd-ge-106.49` refused 2; every refused case is listed in `evals/report.json` under `refused_cases` with its refuser, the ids that layer cited and the return the case then made. Across 506 consolidations its gate priced 4 conditions, refused 0, and the consolidator proposed 1331 rule versions.
+
+`ag_replay_prediction`: the five arms take the same decision on all 36 cases and `prior` holds no rule at the end of the walk, so there is no lift to show here. The gate priced no condition for it on this set: 0 candidates, 0 refused. At the one-case evidence floor `raw_notes` priced 5 and refused 5 (fdr 4, interval 5, no_holdout 5, undoing 2). That is why this arm is empty: the search is priced per condition, and 36 cases do not buy one that clears the gate.
+`ag_replay_spot`: `prior` is -0.1469 points per case against `no_memory`, interval [-0.817781, 0.534473], so the interval spans zero and this set does not separate the two arms. It holds 4 conditions in 34 versions against `no_memory`'s none, and the arms disagree on 467 of 506 decisions. The gate priced 4 conditions for it and refused 0. In plain words: on this set the memory shows no lift over the same policy without it, so there is nothing here to tune and nothing to claim. The gate, the thresholds and the stats stay as they are until a render separates the two arms.
 <!-- replay-set:end -->
 
 ---
@@ -486,6 +502,10 @@ Your agent keeps trading. `record` spills to disk and retries, and `recall` retu
 </p>
 
 <p align="center"><sub>prior · the past is known, the future is open</sub></p>
+
+
+
+
 
 
 

@@ -35,13 +35,13 @@ AS_OF = WHEN + timedelta(days=10)
 LATER = WHEN + timedelta(days=30)
 
 
-def settled(case_id: str, when, *, loss: bool, top10: int | None = None):
+def settled(case_id: str, when, *, loss: bool, top10: int | None = None, facts: dict | None = None):
     """One case with a settled outcome and an attributable excess over SOL."""
 
-    facts = {"price_usd": 1, "sol_price_usd": 100, "liquidity_usd": 20000}
+    plotted = {"price_usd": 1, "sol_price_usd": 100, "liquidity_usd": 20000} if facts is None else dict(facts)
     if top10 is not None:
-        facts["top10_holders_pct"] = top10
-    item = case(case_id, when, facts=facts)
+        plotted["top10_holders_pct"] = top10
+    item = case(case_id, when, facts=plotted)
     pnl = -10.0 if loss else 10.0
     record = outcome(case_id, when + timedelta(minutes=30), label="loss" if loss else "win")
     return item, record.model_copy(
@@ -55,6 +55,36 @@ def settled(case_id: str, when, *, loss: bool, top10: int | None = None):
             ),
         }
     )
+
+
+TOP10_LADDER = (40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90)
+LIQUIDITY_LADDER = (16_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000, 90_000)
+SOL_LADDER = (100, 200, 300, 400, 500, 600, 700, 800, 900)
+
+
+def shaped_book(losses: int = 39, wins: int = 9):
+    """A book the gate can hold out of: one situation per case, one UTC date.
+
+    Every fifth case is a win that sits at top10=20 while the losses ladder
+    from 40, so a rule over the holders fact fires on the losses alone.
+    Liquidity and SOL price step per case, so each loss is its own banded
+    situation rather than one repeated setup, and the id-hash split finds
+    enough of them in its holdout to run the gate. The single decision date
+    leaves the bootstrap one block per arm, so its interval collapses onto the
+    observed difference.
+    """
+
+    pairs = []
+    for index in range(losses + wins):
+        loss = index % 5 != 4
+        facts = {
+            "price_usd": 1,
+            "sol_price_usd": SOL_LADDER[index % len(SOL_LADDER)],
+            "liquidity_usd": LIQUIDITY_LADDER[(index // len(SOL_LADDER)) % len(LIQUIDITY_LADDER)],
+            "top10_holders_pct": TOP10_LADDER[index % len(TOP10_LADDER)] if loss else 20,
+        }
+        pairs.append(settled(f"case_{index:02d}", WHEN + timedelta(minutes=7 * index), loss=loss, facts=facts))
+    return pairs
 
 
 class WalkForwardFixtureTests(unittest.TestCase):
@@ -101,12 +131,21 @@ class WalkForwardFixtureTests(unittest.TestCase):
         self.assertEqual(TREATMENT_ARMS, ("prior", "shuffled"))
 
     def test_the_holdout_is_the_last_fifth_by_decision_time(self) -> None:
-        store = self._store(self._mixed())
+        """Forty-eight cases hold out the ten latest decisions.
+
+        The tail is eight losses and two wins at five excess points each, so the
+        baseline totals minus thirty. The learned rule skips those eight losses
+        and proceeds on the two wins, so the treatment totals ten with eight
+        skips.
+        """
+
+        store = self._store(shaped_book())
         report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
-        self.assertEqual(report.holdout[BASELINE]["cases"], 2)
-        self.assertAlmostEqual(report.holdout[BASELINE]["total_excess_pct"], -10.0)
+        self.assertEqual(report.holdout[BASELINE]["cases"], 10)
+        self.assertAlmostEqual(report.holdout[BASELINE]["total_excess_pct"], -30.0)
         self.assertEqual(report.holdout[BASELINE]["skip_count"], 0)
-        self.assertEqual(report.holdout[TREATMENT]["skip_count"], 1)
+        self.assertAlmostEqual(report.holdout[TREATMENT]["total_excess_pct"], 10.0)
+        self.assertEqual(report.holdout[TREATMENT]["skip_count"], 8)
 
     def test_a_single_case_has_no_holdout(self) -> None:
         store = self._store([settled("case_only", WHEN, loss=True, top10=90)])
@@ -182,18 +221,14 @@ class EvalGateTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_eval_run_prints_every_arm_holdout_and_delta_and_the_gate(self) -> None:
-        pairs = []
-        for index in range(12):
-            loss = index >= 2
-            pairs.append(
-                settled(
-                    f"case_{index:02d}",
-                    WHEN + timedelta(hours=index),
-                    loss=loss,
-                    top10=90 if loss else 30,
-                )
-            )
-        dataset = self._dataset(pairs)
+        """The demo book passes the gate: the learned rule wins on held-out cases.
+
+        Forty-eight cases on one date leave the paired interval degenerate at
+        the observed difference, which is positive and above zero, and the
+        treatment's held-out total clears the baseline's.
+        """
+
+        dataset = self._dataset(shaped_book())
         code, out, err = self._run(
             str(dataset),
             "--db",

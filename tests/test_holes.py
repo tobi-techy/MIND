@@ -22,15 +22,26 @@ WHEN = utc(2026, 11, 1, 12, 0, 0)
 
 class HoleTests(unittest.TestCase):
     def test_consolidation_does_not_propose_a_universal_skip(self) -> None:
+        """Eight identical setups are one situation, so the gate has no holdout.
+
+        The candidate it builds is still promotable on its own terms: it names
+        a fact other than price and a threshold that is not ordinary. What it
+        cannot do is earn a holdout: all eight cases are one situation, so the
+        split leaves zero held-out situations and the run refuses it.
+        """
+
         store = self._store()
         for index in range(8):
             item = case(f"case_{index}", WHEN + timedelta(days=index), facts={"top10_holders_pct": 70, "price_usd": 1})
             store.record_case(item)
             store.record_outcome(_loss(item.id, WHEN + timedelta(days=index, hours=25)))
         result = consolidate(store, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected")
-        self.assertTrue(result.proposed)
-        self.assertNotIn("price_usd", str(result.proposed[0].condition))
-        self.assertTrue(promotable(result.proposed[0].condition, WHEN))
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(len(result.screened), 1)
+        screen = result.screened[0]
+        self.assertEqual(screen.rejected, ("no_holdout",))
+        self.assertNotIn("price_usd", str(screen.condition))
+        self.assertTrue(promotable(screen.condition, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "no_price_usd", "op": ">=", "value": 0}]}, WHEN))
         self.assertEqual(

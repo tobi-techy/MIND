@@ -13,8 +13,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 from prior.core.errors import PriorError
-from prior.core.models import Attribution, Case, Instrument, Outcome, OutcomePending, Recalled, Snapshot
+from prior.core.models import (
+    Attribution,
+    Case,
+    Instrument,
+    Outcome,
+    OutcomePending,
+    RecallResult,
+    Recalled,
+    Snapshot,
+)
 from prior.core.time import as_utc, parse_utc
+from prior.recall import recall
 from prior.store.sqlite import Store
 
 JUPITER_BASE = "https://api.jup.ag/prediction/v1"
@@ -779,18 +789,30 @@ def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
     return {"return_versions_written": written, "returns_missing_no_price": missing}
 
 
-def _default_recall(store: Store, snapshot: Snapshot, as_of: datetime, *, agent_id: str) -> Any:
-    from prior import Prior
+def _default_recall(
+    store: Store,
+    snapshot: Snapshot,
+    as_of: datetime,
+    *,
+    agent_id: str,
+    subject_id: str | None = None,
+) -> RecallResult:
+    cutoff = as_utc(as_of)
+    return recall(
+        store.visible_at(cutoff),
+        snapshot,
+        cutoff,
+        agent_id=agent_id,
+        subject_id=subject_id,
+    )
 
-    return Prior(store).recall(snapshot, as_of, agent_id=agent_id)
 
-
-def live_cycle(db_path: Path | None = None) -> dict[str, Any]:
+def live_cycle(db_path: Path | None = None, *, transport: Transport | None = None) -> dict[str, Any]:
     path = db_path or Path(os.environ.get("PRIOR_JUPITER_DB", DEFAULT_DB))
     path.parent.mkdir(parents=True, exist_ok=True)
     store = Store(path)
     clock = lambda: datetime.now(timezone.utc)
-    transport = UrlTransport()
+    transport = transport or UrlTransport()
     try:
         summary = run_cycle(
             store,

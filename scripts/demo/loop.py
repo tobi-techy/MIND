@@ -91,6 +91,7 @@ class TickResult:
     transport: str = "in-process"
     checkbacks_scope: str = "both_arms"
     mcp_trace_ids: tuple[str, ...] = ()
+    tier: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +107,7 @@ class TickResult:
             "spot_subjects": list(self.spot_subjects),
             "spot_status": self.spot_status,
             "spot_cases": list(self.spot_cases),
+            "tier": self.tier,
             "ran": self.run.ran,
             "settled": self.run.settled,
             "failed": self.run.failed,
@@ -130,6 +132,7 @@ class TickResult:
             "spot_subjects",
             "spot_status",
             "spot_cases",
+            "tier",
             "ran",
             "settled",
             "failed",
@@ -439,6 +442,7 @@ def tick(
     now: datetime,
     sol: CoinGeckoSpot | None = None,
     spot: SpotMemecoin | Sequence[SpotMemecoin] | None = None,
+    tier: str | None = None,
     prior: PriorArm,
 ) -> TickResult:
     started = as_utc(now)
@@ -533,6 +537,7 @@ def tick(
         spot_subjects=tuple(spot_subjects),
         spot_status=spot_status,
         spot_cases=tuple(spot_ids),
+        tier=tier,
         run=run,
         errors=tuple(errors),
         transport=prior.transport,
@@ -874,12 +879,14 @@ def run_tick(
     try:
         jupiter = JupiterClient(UrlTransport(), clock)
         spot = spot_cohort(cohort)
+        sol = spot_from_env(UrlTransport(), clock, tier=coin_gecko_tier())
         return tick(
             store,
             jupiter,
             now=clock(),
-            sol=spot_from_env(UrlTransport(), clock, tier=coin_gecko_tier()),
+            sol=sol,
             spot=spot,
+            tier=sol.tier,
             prior=hosted if hosted is not None else LocalPrior(store),
         )
     finally:

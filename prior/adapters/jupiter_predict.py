@@ -549,6 +549,12 @@ class CoinGeckoSpot:
         self._api_key = api_key.strip()
         self._tier = tier
 
+    @property
+    def tier(self) -> str:
+        """The host the fetch uses: the keyed tier, or the public host when no key is set."""
+
+        return self._tier if self._api_key else "public"
+
     def sol_usd(self) -> tuple[float | None, datetime]:
         if not self._api_key:
             payload = self._transport(COINGECKO_SPOT)

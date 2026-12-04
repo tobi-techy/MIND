@@ -139,7 +139,7 @@ class HoleTests(unittest.TestCase):
 
         self.assertIs(script_main, module_main)
         text = Path("pyproject.toml").read_text()
-        self.assertIn('name = "prior"', text)
+        self.assertIn('name = "prior-sdk"', text)
         self.assertNotIn('name = "tracemind"', text)
 
 

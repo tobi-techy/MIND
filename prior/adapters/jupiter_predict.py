@@ -733,7 +733,8 @@ def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
 
     The stored YES price and the resolution are enough: no second quote, no
     separate label pass. A case whose price is degenerate stays missing and is
-    named in the cycle summary.
+    named in the cycle summary, and a case whose stored price cannot fill the
+    benchmark is left as it is rather than rewritten every cycle.
     """
 
     written = 0
@@ -743,9 +744,14 @@ def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
         outcome = case.outcome
         if case.instrument.venue != "jupiter_predict" or not isinstance(outcome, Outcome):
             continue
-        if outcome.status != "settled" or outcome.pnl_pct is not None:
+        if outcome.status != "settled":
             continue
         if outcome.label not in _SETTLED_LABELS:
+            continue
+        needs_return = outcome.pnl_pct is None
+        attribution = outcome.attribution
+        needs_excess = attribution is None or attribution.excess_return_pct is None
+        if not needs_return and not needs_excess:
             continue
         yes = _number(case.snapshot.facts.get("yes_price_usd"))
         if case.action != "skip" and (yes is None or not 0 < yes < 1):
@@ -763,6 +769,9 @@ def backfill_returns(store: Store, now: datetime) -> dict[str, int]:
         except (PriorError, ValueError):
             fixed = None
         if fixed is None:
+            missing += 1
+            continue
+        if not needs_return and fixed.attribution.excess_return_pct is None:
             missing += 1
             continue
         store.record_outcome(fixed)

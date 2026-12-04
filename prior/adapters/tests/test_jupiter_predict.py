@@ -556,3 +556,42 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(latest.label, "dump_avoided")
         self.assertEqual(latest.attribution.benchmark_return_pct, -100.0)
         self.assertEqual(latest.attribution.excess_return_pct, 100.0)
+
+    def test_a_case_with_a_return_but_no_excess_gains_an_excess_once(self) -> None:
+        case = _case("bet_no", yes=0.6)
+        legacy = case.model_copy(
+            update={
+                "snapshot": case.snapshot.model_copy(
+                    update={
+                        "facts": {
+                            key: value
+                            for key, value in case.snapshot.facts.items()
+                            if key != "implied_probability"
+                        }
+                    }
+                )
+            }
+        )
+        self.store.record_case(legacy)
+        self.store.record_outcome(
+            Outcome(
+                case_id=legacy.id,
+                version=1,
+                settled_at=T0,
+                settled_by="resolution",
+                label="resolved_no",
+                known_at=T0,
+                status="settled",
+                pnl_pct=150.0,
+                synthetic=False,
+            )
+        )
+        summary = backfill_returns(self.store, T0 + timedelta(minutes=5))
+        self.assertEqual(summary["return_versions_written"], 1)
+        latest = self.store.latest_outcome(legacy.id)
+        assert latest is not None
+        self.assertEqual(latest.version, 2)
+        self.assertAlmostEqual(latest.attribution.excess_return_pct, 250.0)
+        again = backfill_returns(self.store, T0 + timedelta(minutes=10))
+        self.assertEqual(again["return_versions_written"], 0)
+        self.assertEqual(again["returns_missing_no_price"], 0)

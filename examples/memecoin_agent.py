@@ -59,6 +59,7 @@ HOST_GAP_SECONDS = {
 }
 LIMIT_ATTEMPTS = 3
 LIMIT_BACKOFF_SECONDS = 20.0
+DEMO_CADENCE = ("1h", "24h", "72h")
 
 
 def main() -> int:
@@ -349,8 +350,9 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
                 f"{len(memories)} passed to decide as skills, hint {recalled_raw.decision_hint}; {price_note}"
             ),
         )
-        store.record_case(without_case)
-        store.record_case(with_case)
+        store.record_case(without_case, horizons=DEMO_CADENCE)
+        store.record_case(with_case, horizons=DEMO_CADENCE)
+        checkbacks = [cb.horizon for cb in store.case_checkbacks(with_case.id)]
     finally:
         store.close()
     execution = {
@@ -366,6 +368,8 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
         "without_case_id": without_case.id,
         "with_case_id": with_case.id,
         "arms": {"without_memory": "no_memory", "with_memory": "prior"},
+        "cadence": list(DEMO_CADENCE),
+        "checkbacks": checkbacks,
         "without_action": without_case.action,
         "with_action": with_case.action,
         "without_decision": without_memory.action,

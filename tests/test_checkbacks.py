@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from prior.adapters.prices.coingecko import SpotPrice
+from prior.core.errors import PriorError
 from prior.core.models import Case, CheckBack, CheckBackReading, Execution, Fill, Instrument, Size
 from prior.services.checkback import (
     DEFAULT_HORIZONS,
@@ -168,6 +169,32 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(created["24h"].due_at, T0 + timedelta(hours=24))
         self.assertEqual(created["7d"].due_at, T0 + timedelta(days=7))
 
+    def test_a_caller_states_the_cadence_and_the_defaults_stay_put(self) -> None:
+        declared = schedule_checkbacks(case("case_declared", T0), horizons=("1h", "24h", "72h"))
+        self.assertEqual([cb.horizon for cb in declared], ["1h", "24h", "72h"])
+        self.assertEqual(declared[2].due_at, T0 + timedelta(hours=72))
+        self.assertEqual(
+            [cb.horizon for cb in schedule_checkbacks(case("case_default", T0))],
+            list(DEFAULT_HORIZONS["spot"]),
+        )
+
+    def test_an_unknown_horizon_is_refused_rather_than_due_at_decided(self) -> None:
+        with self.assertRaises(PriorError):
+            schedule_checkbacks(case("case_typo", T0), horizons=("1h", "24h", "72 hrs"))
+
+    def test_a_cadence_without_the_primary_horizon_is_refused(self) -> None:
+        with self.assertRaises(PriorError):
+            schedule_checkbacks(case("case_no_primary", T0), horizons=("1h", "72h"))
+
+    def test_a_prediction_cadence_keeps_resolution_and_defers_until_it(self) -> None:
+        declared = schedule_checkbacks(_prediction(), horizons=("1h", "24h", "resolution"))
+        self.assertEqual([cb.horizon for cb in declared], ["1h", "24h", "resolution"])
+        self.assertEqual(declared[2].event_at, T0 + timedelta(days=30))
+        hour = declared[0]
+        early = _reading(hour, read_at=hour.due_at + timedelta(seconds=5), price=0.7)
+        deferred = settle_from_readings(_prediction(), (early,), previous=None)
+        self.assertEqual((deferred.status, deferred.label), ("partially_settled", "flat"))
+
     def test_perp_and_prediction_horizons(self) -> None:
         perp = schedule_checkbacks(_perp())
         self.assertEqual([cb.horizon for cb in perp], ["1h", "6h", "24h", "close"])
@@ -184,6 +211,20 @@ class ReadTests(unittest.TestCase):
         store = Store(Path(directory.name) / "prior.db")
         self.addCleanup(store.close)
         return store
+
+    def test_the_store_records_the_cadence_the_caller_stated(self) -> None:
+        store = self._store()
+        recorded = case("case_stored_cadence", T0, facts={"price_usd": 1})
+        store.record_case(recorded, horizons=("1h", "24h", "72h"))
+        self.assertEqual(
+            [cb.horizon for cb in store.case_checkbacks(recorded.id)], ["1h", "24h", "72h"]
+        )
+        defaulted = case("case_stored_default", T0, facts={"price_usd": 1})
+        store.record_case(defaulted)
+        self.assertEqual(
+            [cb.horizon for cb in store.case_checkbacks(defaulted.id)],
+            list(DEFAULT_HORIZONS["spot"]),
+        )
 
     def test_late_read_uses_the_candle_and_stamps_known_at_with_the_clock(self) -> None:
         store = self._store()

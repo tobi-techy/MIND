@@ -79,7 +79,13 @@ def consolidate(
     condition = _condition_from(under)
     if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
         candidates += 1
-        matched = [case for case in considered if matches(condition, case.snapshot.facts, case.decided_at)]
+        matched = [
+            case
+            for case in considered
+            if case.action != "skip"
+            and _excess(case) is not None
+            and matches(condition, case.snapshot.facts, case.decided_at)
+        ]
         hits = sum(1 for case in matched if _excess(case) is not None and _excess(case) < 0)
         if _passes_fdr(hits, len(matched)):
             proposed.append(_write(store, under, condition, clock, agent_id, writer, handle="R-evidence"))
@@ -211,7 +217,10 @@ def _passes_fdr(hits: int, matched: int) -> bool:
 
     hits of matched cases losing is evidence only when a fair coin rarely
     produces that many; testing one candidate at a time makes the
-    Benjamini-Hochberg q its own p-value.
+    Benjamini-Hochberg q its own p-value. Both counts read only non-skip
+    cases with a known excess: a skip carries the benchmark's return into
+    the ledger rather than an observation of the rule, so a skip can neither
+    induce a proposal nor help one pass its gate.
     """
 
     if hits < 1 or matched < hits:

@@ -17,6 +17,7 @@ from prior.services.checkback import (
     RETRY_BACKOFF,
     schedule_checkbacks,
 )
+from prior.services.evals import walk_forward
 from prior.services.runner import run_due
 from prior.services.settle import settle_from_readings
 from prior.store.sqlite import Store
@@ -504,6 +505,50 @@ class SettleTests(unittest.TestCase):
         self.assertAlmostEqual(outcome.pnl_pct, 40.0)
         self.assertEqual(outcome.known_at, read_at)
         self.assertEqual(outcome.settled_at, close.due_at)
+
+
+class UnsettledExcessTests(unittest.TestCase):
+    def test_a_partially_settled_buy_carries_no_excess(self) -> None:
+        recorded = _filled()
+        outcome = settle_from_readings(recorded, _all_readings(recorded, {"1h": 0.92}, sol_price=92.0), previous=None)
+        self.assertEqual(outcome.status, "partially_settled")
+        self.assertAlmostEqual(outcome.attribution.benchmark_return_pct, -8.0)
+        self.assertIsNone(outcome.attribution.decision_return_pct)
+        self.assertIsNone(outcome.attribution.excess_return_pct)
+        self.assertIsNone(outcome.attribution.decision_quality)
+
+    def test_a_partially_settled_skip_carries_no_excess(self) -> None:
+        skipped = case("case_skip", T0, action="skip", facts={"price_usd": 1, "sol_price_usd": 100})
+        skipped = skipped.model_copy(update={"size": Size(quote_amount=50)})
+        outcome = settle_from_readings(skipped, _all_readings(skipped, {"1h": 0.92}, sol_price=92.0), previous=None)
+        self.assertEqual(outcome.status, "partially_settled")
+        self.assertAlmostEqual(outcome.attribution.benchmark_return_pct, -8.0)
+        self.assertIsNone(outcome.attribution.excess_return_pct)
+        self.assertIsNone(outcome.attribution.decision_quality)
+
+    def test_the_settled_read_carries_the_excess_the_partial_left_open(self) -> None:
+        recorded = _filled()
+        partial = settle_from_readings(recorded, _all_readings(recorded, {"1h": 0.92}, sol_price=92.0), previous=None)
+        readings = _all_readings(recorded, {"1h": 0.92, "24h": 0.80}, sol_price=90.0)
+        settled = settle_from_readings(recorded, readings, previous=partial)
+        self.assertIsNone(partial.attribution.excess_return_pct)
+        self.assertEqual(settled.status, "settled")
+        self.assertAlmostEqual(settled.attribution.excess_return_pct, settled.pnl_pct - -10.0)
+
+    def test_a_partially_settled_case_is_absent_from_the_mean(self) -> None:
+        recorded = _filled()
+        outcome = settle_from_readings(recorded, _all_readings(recorded, {"1h": 0.92}, sol_price=92.0), previous=None)
+        outcome = outcome.model_copy(update={"inputs": (recorded.id,)})
+        with tempfile.TemporaryDirectory() as root:
+            store = Store(Path(root) / "prior.db")
+            self.addCleanup(store.close)
+            store.record_case(recorded)
+            store.record_outcome(outcome)
+            report = walk_forward(store, now=outcome.known_at + timedelta(days=1), agent_id=recorded.agent_id, seed=0)
+        baseline = report.arms[0].metrics
+        self.assertEqual(baseline["cases"], 1)
+        self.assertIsNone(baseline["mean_excess_when_proceed"])
+        self.assertIsNone(baseline["total_excess_pct"])
 
 
 if __name__ == "__main__":

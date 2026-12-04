@@ -115,5 +115,80 @@ class IntentTests(unittest.TestCase):
         self.assertIs(_met(_intent(), {"1h": 1.02, "6h": 0.99, "24h": 1.01}), False)
 
 
+def _buy() -> Case:
+    return case("case_buy", WHEN, facts={"price_usd": 1.0, "sol_price_usd": 100})
+
+
+def _skip() -> Case:
+    return case("case_skip", WHEN, action="skip", facts={"price_usd": 1.0, "sol_price_usd": 100})
+
+
+def _prediction() -> Case:
+    recorded = case("case_pred", WHEN, action="bet_yes", facts={"implied_probability": 0.7, "price_usd": 0.7})
+    return recorded.model_copy(update={"kind": "prediction", "size": Size(quote_amount=50, probability=0.7)})
+
+
+def _attributed(
+    recorded: Case,
+    *,
+    entry: float | None = 1.0,
+    exit_price: float | None = 0.80,
+    sol_exit: float | None = 90.0,
+    resolution: str | None = None,
+    outcome_known: bool = True,
+):
+    return attribute(
+        recorded,
+        None,
+        entry_price=entry,
+        exit_price=exit_price,
+        sol_exit=sol_exit,
+        resolution=resolution,
+        outcome_known=outcome_known,
+    )
+
+
+class ExcessTests(unittest.TestCase):
+    def test_a_settled_buy_is_scored_against_the_sol_benchmark(self) -> None:
+        attributed = _attributed(_buy())
+        self.assertAlmostEqual(attributed.benchmark_return_pct, -10.0)
+        self.assertAlmostEqual(attributed.decision_return_pct, -20.0)
+        self.assertAlmostEqual(attributed.excess_return_pct, -10.0)
+        self.assertAlmostEqual(attributed.decision_quality, -0.1)
+
+    def test_a_settled_skip_scores_the_benchmark_it_did_not_take(self) -> None:
+        attributed = _attributed(_skip())
+        self.assertAlmostEqual(attributed.benchmark_return_pct, -10.0)
+        self.assertAlmostEqual(attributed.decision_return_pct, -20.0)
+        self.assertAlmostEqual(attributed.excess_return_pct, 10.0)
+        self.assertAlmostEqual(attributed.decision_quality, 0.1)
+
+    def test_an_unsettled_case_carries_no_excess(self) -> None:
+        attributed = _attributed(_buy(), exit_price=None, sol_exit=92.0, outcome_known=False)
+        self.assertAlmostEqual(attributed.benchmark_return_pct, -8.0)
+        self.assertIsNone(attributed.decision_return_pct)
+        self.assertIsNone(attributed.excess_return_pct)
+        self.assertIsNone(attributed.decision_quality)
+
+    def test_an_unsettled_skip_carries_no_excess_either(self) -> None:
+        attributed = _attributed(_skip(), exit_price=None, sol_exit=92.0, outcome_known=False)
+        self.assertAlmostEqual(attributed.benchmark_return_pct, -8.0)
+        self.assertIsNone(attributed.excess_return_pct)
+        self.assertIsNone(attributed.decision_quality)
+
+    def test_a_settled_case_whose_own_return_is_unknown_carries_no_excess(self) -> None:
+        attributed = _attributed(_buy(), exit_price=None, sol_exit=92.0)
+        self.assertAlmostEqual(attributed.benchmark_return_pct, -8.0)
+        self.assertIsNone(attributed.excess_return_pct)
+        self.assertIsNone(attributed.decision_quality)
+
+    def test_a_settled_prediction_is_scored_against_its_implied_probability(self) -> None:
+        attributed = _attributed(_prediction(), entry=None, exit_price=None, sol_exit=None, resolution="yes")
+        self.assertAlmostEqual(attributed.benchmark_return_pct, 300.0 / 7.0)
+        self.assertAlmostEqual(attributed.decision_return_pct, 300.0 / 7.0)
+        self.assertAlmostEqual(attributed.excess_return_pct, 0.0)
+        self.assertAlmostEqual(attributed.decision_quality, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

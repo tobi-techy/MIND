@@ -353,11 +353,29 @@ def skip_label(benchmark_return_pct: float | None) -> str | None:
     return None
 
 
+def _with_entry_implied(case: Case) -> Case:
+    """Fills `implied_probability` from the stored YES price for cases recorded before it was kept.
+
+    The YES buy price is the entry implied probability, so this reads stored data rather than
+    inventing a benchmark. A quoted price outside the contract stays as it is and still fails.
+    """
+
+    facts = dict(case.snapshot.facts)
+    raw = facts.get("implied_probability")
+    quoted = isinstance(raw, (int, float)) and not isinstance(raw, bool)
+    price = _number(facts.get("yes_price_usd"))
+    if quoted or price is None or not 0 < price < 1:
+        return case
+    facts["implied_probability"] = price
+    return case.model_copy(update={"snapshot": case.snapshot.model_copy(update={"facts": facts})})
+
+
 def attribution_for(case: Case, result: str | None) -> Attribution:
     """Uses the store branch's prediction benchmark at the stored YES price."""
 
     from prior.services.benchmark import attribute
 
+    case = _with_entry_implied(case)
     yes = _number(case.snapshot.facts.get("yes_price_usd"))
     inside = yes is not None and 0 < yes < 1
     return attribute(

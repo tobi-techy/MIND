@@ -6,10 +6,12 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
+from prior.core.models import Case, EvalSummary
 from prior.sdk import Prior
 from prior.sdk.errors import PriorError
 from prior.sdk.models import CasePage, CaseView, LeakTestReport, RecallResult, ReplayAudit
@@ -59,6 +61,8 @@ def main(argv: list[str] | None = None, *, client: Prior | None = None) -> int:
             report = prior.leak_test()
             _emit(report, json_out=args.json, human=_leak_lines)
             return 0 if report.passed else 1
+        if args.command == "eval":
+            return _eval(args)
         if args.command == "checkbacks":
             return _checkbacks(args)
         raise PriorError(f"unknown command: {args.command}")
@@ -108,6 +112,19 @@ def _parser() -> argparse.ArgumentParser:
     replay.add_argument("--audit", action="store_true", required=True, help="required; this slice only runs the audit")
 
     sub.add_parser("leak-test", parents=[common], help="run the store time-honesty suite")
+
+    evalp = sub.add_parser("eval", help="run or read the walk-forward eval")
+    eval_sub = evalp.add_subparsers(dest="eval_command", required=True)
+    evrun = eval_sub.add_parser("run", parents=[common], help="run all five arms over a dataset file")
+    evrun.add_argument("dataset", help="JSON list of case payloads, or an object with cases")
+    evrun.add_argument("--arms", help="comma-separated arm names to print; defaults to all five")
+    evrun.add_argument("--seed", type=int, default=0, help="seed for the derangement and bootstrap")
+    evrun.add_argument("--as-of", help="ISO-8601 cutoff, or a UTC date")
+    evrun.add_argument("--gate", action="store_true", help="exit non-zero unless prior beats no_memory")
+    evshow = eval_sub.add_parser("show", parents=[common], help="read the latest eval report")
+    evshow.add_argument("--as-of", help="ISO-8601 cutoff, or a UTC date")
+    evshow.add_argument("--arms", help="comma-separated arm names to print; defaults to all five")
+
     checkbacks = sub.add_parser("checkbacks", help="read due check-backs")
     check_sub = checkbacks.add_subparsers(dest="checkbacks_command", required=True)
     run = check_sub.add_parser("run", parents=[common], help="read check-backs that are due now")
@@ -236,3 +253,164 @@ def _leak_lines(report: LeakTestReport) -> None:
         print(f"violation\t{as_of}\t{item.kind}\t{item.object_id}\t{item.detail}")
 
 
+def _eval(args: argparse.Namespace) -> int:
+    if args.eval_command == "run":
+        return _eval_run(args)
+    return _eval_show(args)
+
+
+def _eval_run(args: argparse.Namespace) -> int:
+    import tempfile
+
+    from prior.sdk.time import parse_cutoff, utc_now
+    from prior.services.evals import walk_forward
+    from prior.store.sqlite import Store
+
+    arms = _arms(args.arms)
+    if not args.db or not args.agent:
+        print("pass --db and --agent; an eval keeps its report in a store", file=sys.stderr)
+        return 2
+    as_of = parse_cutoff(args.as_of) if args.as_of else utc_now()
+    path = Path(args.dataset)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    items = payload.get("cases") if isinstance(payload, dict) else payload
+    if not isinstance(items, list) or not items:
+        raise PriorError("dataset must hold a non-empty list of cases")
+    with tempfile.TemporaryDirectory() as directory:
+        seeded = Store(Path(directory) / "dataset.db")
+        try:
+            for item in items:
+                case = Case.model_validate(item)
+                outcome = case.outcome
+                seeded.record_case(case.model_copy(update={"outcome": None}))
+                if outcome is not None and getattr(outcome, "status", None) == "settled":
+                    seeded.record_outcome(outcome)
+            report = walk_forward(seeded, now=as_of, agent_id=args.agent, seed=args.seed)
+        finally:
+            seeded.close()
+    report = report.model_copy(update={"dataset": path.stem})
+    kept = Store(args.db)
+    try:
+        report = kept.save_eval(report)
+    finally:
+        kept.close()
+    verdict = _gate(report) if args.gate else None
+    if args.json:
+        body: dict[str, Any] = {"report": report.model_dump(mode="json")}
+        if verdict is not None:
+            body["gate"] = verdict
+        print(json.dumps(body, indent=2, sort_keys=True))
+    else:
+        _eval_lines(report, arms)
+        if verdict is not None:
+            print(f"gate\t{'pass' if verdict['passed'] else 'fail'}\t{verdict['reason']}")
+    if verdict is not None and not verdict["passed"]:
+        return 1
+    return 0
+
+
+def _eval_show(args: argparse.Namespace) -> int:
+    from prior.sdk.time import parse_cutoff, utc_now
+    from prior.store.sqlite import Store
+
+    arms = _arms(args.arms)
+    as_of = parse_cutoff(args.as_of) if args.as_of else utc_now()
+    kept = Store(args.db) if args.db else None
+    if kept is None:
+        print("pass --db; this reads a stored eval report", file=sys.stderr)
+        return 2
+    try:
+        report = kept.latest_eval(as_of, agent_id=args.agent)
+    finally:
+        kept.close()
+    if report is None:
+        print("no eval report", file=sys.stderr)
+        return 1
+    _emit(report, json_out=args.json, human=lambda item: _eval_lines(item, arms))
+    return 0
+
+
+def _arms(text: str | None) -> tuple[str, ...]:
+    from prior.services.evals import ARMS
+
+    if not text:
+        return ARMS
+    chosen = tuple(part.strip() for part in text.split(",") if part.strip())
+    unknown = [name for name in chosen if name not in ARMS]
+    if unknown:
+        raise PriorError(f"unknown arm: {', '.join(unknown)}")
+    if not chosen:
+        return ARMS
+    return chosen
+
+
+def _gate(report: EvalSummary) -> dict[str, Any]:
+    from prior.services.evals import BASELINE, TREATMENT
+
+    delta = report.deltas.get(f"{TREATMENT} - {BASELINE}")
+    if delta is None:
+        return {"passed": False, "reason": "no paired delta"}
+    mean = delta.get("mean_excess_pct")
+    low = delta.get("ci_low")
+    if mean is None or low is None:
+        return {"passed": False, "reason": "delta has no confidence interval"}
+    if mean <= 0.0 or low <= 0.0:
+        return {"passed": False, "reason": f"{TREATMENT} does not beat {BASELINE} at 95 percent"}
+    held = report.holdout.get(TREATMENT) or {}
+    base = report.holdout.get(BASELINE) or {}
+    held_total = held.get("total_excess_pct")
+    base_total = base.get("total_excess_pct")
+    if held_total is None or base_total is None:
+        return {"passed": False, "reason": "holdout has no settled excess"}
+    if float(held_total) <= float(base_total):
+        return {"passed": False, "reason": "holdout does not beat the baseline"}
+    return {"passed": True, "reason": "held out prior beats the baseline"}
+
+
+def _eval_lines(report: EvalSummary, arms: tuple[str, ...]) -> None:
+    from prior.sdk.time import format_utc
+
+    print(f"dataset\t{report.dataset or '-'}")
+    print(f"mode\t{report.mode or '-'}")
+    print(f"known_at\t{format_utc(report.known_at)}")
+    for arm in report.arms:
+        if arm.name not in arms:
+            continue
+        metrics = arm.metrics
+        print(
+            "\t".join(
+                [
+                    "arm",
+                    arm.name,
+                    f"cases\t{_num(metrics.get('cases'))}",
+                    f"skip_count\t{_num(metrics.get('skip_count'))}",
+                    f"mean_excess_when_proceed\t{_num(metrics.get('mean_excess_when_proceed'))}",
+                    f"total_excess_pct\t{_num(metrics.get('total_excess_pct'))}",
+                    f"win_rate\t{_num(metrics.get('win_rate'))}",
+                    f"losses_avoided_usd\t{_num(metrics.get('losses_avoided_usd'))}",
+                    f"good_trades_missed_count\t{_num(metrics.get('good_trades_missed_count'))}",
+                ]
+            )
+        )
+    for arm in arms:
+        held = report.holdout.get(arm)
+        if held is None:
+            continue
+        print(
+            f"holdout\t{arm}\ttotal_excess_pct\t{_num(held.get('total_excess_pct'))}"
+            f"\tskip_count\t{_num(held.get('skip_count'))}\tcases\t{_num(held.get('cases'))}"
+        )
+    for name, delta in report.deltas.items():
+        print(
+            f"delta\t{name}\tmean_excess_pct\t{_num(delta.get('mean_excess_pct'))}"
+            f"\tci_low\t{_num(delta.get('ci_low'))}\tci_high\t{_num(delta.get('ci_high'))}"
+        )
+    print(f"disagreements\t{len(report.disagreements)}")
+
+
+def _num(value: Any) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, float):
+        return f"{value:.4f}"
+    return str(value)

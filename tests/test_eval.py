@@ -1,0 +1,372 @@
+"""Walk-forward eval: five arms, a tail holdout, a paired bootstrap delta, a gate.
+
+Ported from origin/capy/add-walk-forward-eval: tests/test_walk_forward.py, over
+the store and services that exist here. The arm-on-case tests live in
+tests/test_arms.py and the store fixtures in tests/prior_factory.py.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import random
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+
+from prior.cli.main import main
+from prior.core.models import Attribution
+from prior.services.consolidate import consolidate
+from prior.services.evals import (
+    ARMS,
+    BASELINE,
+    CONTROL_ARMS,
+    TREATMENT,
+    TREATMENT_ARMS,
+    walk_forward,
+)
+from prior.store.sqlite import Store
+from tests.prior_factory import AGENT, MINT, SYMBOL, case, outcome, utc
+
+WHEN = utc(2026, 12, 1, 12, 0, 0)
+AS_OF = WHEN + timedelta(days=10)
+LATER = WHEN + timedelta(days=30)
+
+
+def settled(case_id: str, when, *, loss: bool, top10: int | None = None):
+    """One case with a settled outcome and an attributable excess over SOL."""
+
+    facts = {"price_usd": 1, "sol_price_usd": 100, "liquidity_usd": 20000}
+    if top10 is not None:
+        facts["top10_holders_pct"] = top10
+    item = case(case_id, when, facts=facts)
+    pnl = -10.0 if loss else 10.0
+    record = outcome(case_id, when + timedelta(minutes=30), label="loss" if loss else "win")
+    return item, record.model_copy(
+        update={
+            "pnl_usd": pnl,
+            "attribution": Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=1.0,
+                excess_return_pct=pnl / 2.0,
+            ),
+        }
+    )
+
+
+class WalkForwardFixtureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "prior.db"
+
+    def _store(self, pairs) -> Store:
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        for item, record in pairs:
+            store.record_case(item)
+            store.record_outcome(record)
+        return store
+
+    def _mixed(self, count: int = 12):
+        pairs = []
+        for index in range(count):
+            loss = index >= 2
+            pairs.append(
+                settled(
+                    f"case_{index:02d}",
+                    WHEN + timedelta(hours=index),
+                    loss=loss,
+                    top10=90 if loss else 30,
+                )
+            )
+        return pairs
+
+    def test_the_five_arms_in_order_and_the_holdout_are_reported(self) -> None:
+        store = self._store(self._mixed())
+        report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(report.mode, "walk_forward")
+        self.assertEqual(report.dataset, AGENT)
+        self.assertEqual(tuple(arm.name for arm in report.arms), ARMS)
+        for arm in report.arms:
+            self.assertEqual(arm.metrics["cases"], 12)
+            self.assertIn("mean_excess_when_proceed", arm.metrics)
+            self.assertIn("skip_count", arm.metrics)
+        self.assertEqual(tuple(report.holdout), ARMS)
+        self.assertEqual(set(report.deltas), {f"{TREATMENT} - {BASELINE}"})
+        self.assertEqual(CONTROL_ARMS, ("raw_notes", "rules_no_checkback"))
+        self.assertEqual(TREATMENT_ARMS, ("prior", "shuffled"))
+
+    def test_the_holdout_is_the_last_fifth_by_decision_time(self) -> None:
+        store = self._store(self._mixed())
+        report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(report.holdout[BASELINE]["cases"], 2)
+        self.assertAlmostEqual(report.holdout[BASELINE]["total_excess_pct"], -10.0)
+        self.assertEqual(report.holdout[BASELINE]["skip_count"], 0)
+        self.assertEqual(report.holdout[TREATMENT]["skip_count"], 1)
+
+    def test_a_single_case_has_no_holdout(self) -> None:
+        store = self._store([settled("case_only", WHEN, loss=True, top10=90)])
+        report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(report.holdout, {})
+
+    def test_three_cases_hold_out_one(self) -> None:
+        pairs = [settled(f"case_{index}", WHEN + timedelta(hours=index), loss=True, top10=90) for index in range(3)]
+        store = self._store(pairs)
+        report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(report.holdout[BASELINE]["cases"], 1)
+        self.assertEqual(report.holdout[BASELINE]["total_excess_pct"], -5.0)
+
+    def test_ten_cases_hold_out_two(self) -> None:
+        pairs = [settled(f"case_{index}", WHEN + timedelta(hours=index), loss=True, top10=90) for index in range(10)]
+        store = self._store(pairs)
+        report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(report.holdout[BASELINE]["cases"], 2)
+
+    def test_the_delta_is_paired_and_repeats_for_one_seed(self) -> None:
+        first = walk_forward(self._store(self._mixed()), now=AS_OF, agent_id=AGENT, seed=0)
+        self.path = Path(self.path.parent) / "second.db"
+        second = walk_forward(self._store(self._mixed()), now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(json.dumps(first.deltas, sort_keys=True), json.dumps(second.deltas, sort_keys=True))
+        self.assertEqual(first.holdout, second.holdout)
+        self.assertEqual(first.disagreements, second.disagreements)
+        delta = first.deltas[f"{TREATMENT} - {BASELINE}"]
+        self.assertEqual(set(delta), {"mean_excess_pct", "ci_low", "ci_high"})
+        self.assertLessEqual(delta["ci_low"], delta["mean_excess_pct"])
+        self.assertLessEqual(delta["mean_excess_pct"], delta["ci_high"])
+
+    def test_a_case_decided_after_the_cutoff_is_not_in_the_eval(self) -> None:
+        item, record = settled("case_now", WHEN, loss=True, top10=90)
+        later, later_record = settled("case_later", AS_OF + timedelta(days=1), loss=True, top10=90)
+        store = self._store([(item, record), (later, later_record)])
+        report = walk_forward(store, now=AS_OF, agent_id=AGENT, seed=0)
+        self.assertEqual(report.arms[0].metrics["cases"], 1)
+        self.assertEqual(report.disagreements, ())
+
+
+class EvalGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.path = self.root / "prior.db"
+
+    def _store(self) -> Store:
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        return store
+
+    def _dataset(self, pairs) -> Path:
+        payload = {
+            "cases": [
+                item.model_copy(update={"outcome": record}).model_dump(mode="json") for item, record in pairs
+            ]
+        }
+        path = self.root / "dataset.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def _run(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["eval", "run", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def _show(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["eval", "show", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_eval_run_prints_every_arm_holdout_and_delta_and_the_gate(self) -> None:
+        pairs = []
+        for index in range(12):
+            loss = index >= 2
+            pairs.append(
+                settled(
+                    f"case_{index:02d}",
+                    WHEN + timedelta(hours=index),
+                    loss=loss,
+                    top10=90 if loss else 30,
+                )
+            )
+        dataset = self._dataset(pairs)
+        code, out, err = self._run(
+            str(dataset),
+            "--db",
+            str(self.path),
+            "--agent",
+            AGENT,
+            "--seed",
+            "0",
+            "--as-of",
+            AS_OF.isoformat(),
+            "--gate",
+        )
+        self.assertEqual(code, 0, err)
+        for arm in ARMS:
+            self.assertIn(f"arm\t{arm}\t", out)
+        for arm in ARMS:
+            self.assertIn(f"holdout\t{arm}\t", out)
+        self.assertIn(f"delta\t{TREATMENT} - {BASELINE}\tmean_excess_pct\t", out)
+        self.assertIn("\tci_low\t", out)
+        self.assertIn("disagreements\t", out)
+        self.assertIn("gate\tpass\theld out prior beats the baseline", out)
+
+    def test_eval_run_exits_non_zero_when_the_gate_fails(self) -> None:
+        pairs = [
+            (case(f"case_{index}", WHEN + timedelta(hours=index), facts={"price_usd": 1, "sol_price_usd": 100}), None)
+            for index in range(6)
+        ]
+        dataset = self._dataset(pairs)
+        code, out, err = self._run(
+            str(dataset),
+            "--db",
+            str(self.path),
+            "--agent",
+            AGENT,
+            "--seed",
+            "0",
+            "--as-of",
+            AS_OF.isoformat(),
+            "--gate",
+        )
+        self.assertEqual(code, 1, err)
+        self.assertIn("gate\tfail\tno paired delta", out)
+
+    def test_eval_run_json_carries_the_report_and_the_gate(self) -> None:
+        pairs = [settled(f"case_{index}", WHEN + timedelta(hours=index), loss=True, top10=90) for index in range(3)]
+        dataset = self._dataset(pairs)
+        code, out, _ = self._run(
+            str(dataset),
+            "--db",
+            str(self.path),
+            "--agent",
+            AGENT,
+            "--as-of",
+            AS_OF.isoformat(),
+            "--json",
+            "--gate",
+        )
+        self.assertEqual(code, 1)
+        body = json.loads(out)
+        self.assertEqual([arm["name"] for arm in body["report"]["arms"]], list(ARMS))
+        self.assertEqual(body["gate"]["passed"], False)
+        self.assertTrue(body["gate"]["reason"])
+
+    def test_eval_run_reads_a_bare_list_and_refuses_an_unknown_arm(self) -> None:
+        pairs = [settled("case_one", WHEN, loss=True, top10=90)]
+        dataset = self.root / "bare.json"
+        dataset.write_text(
+            json.dumps([item.model_copy(update={"outcome": record}).model_dump(mode="json") for item, record in pairs]),
+            encoding="utf-8",
+        )
+        code, out, err = self._run(
+            str(dataset),
+            "--db",
+            str(self.path),
+            "--agent",
+            AGENT,
+            "--arms",
+            "prior",
+            "--as-of",
+            AS_OF.isoformat(),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("arm\tprior\t", out)
+        self.assertNotIn("arm\tno_memory\t", out)
+        bad, _, bad_err = self._run(
+            str(dataset),
+            "--db",
+            str(self.path),
+            "--agent",
+            AGENT,
+            "--arms",
+            "oracle",
+        )
+        self.assertEqual(bad, 1)
+        self.assertIn("oracle", bad_err)
+
+    def test_eval_show_reads_the_latest_stored_report(self) -> None:
+        pairs = [settled(f"case_{index}", WHEN + timedelta(hours=index), loss=True, top10=90) for index in range(3)]
+        dataset = self._dataset(pairs)
+        self._run(str(dataset), "--db", str(self.path), "--agent", AGENT, "--as-of", AS_OF.isoformat())
+        code, out, err = self._show("--db", str(self.path), "--as-of", AS_OF.isoformat())
+        self.assertEqual(code, 0, err)
+        for arm in ARMS:
+            self.assertIn(f"arm\t{arm}\t", out)
+        self.assertIn(f"holdout\t{BASELINE}\t", out)
+        self.assertIn("disagreements\t", out)
+
+    def test_eval_show_without_a_report_exits_non_zero(self) -> None:
+        code, out, err = self._show("--db", str(self.path), "--as-of", AS_OF.isoformat())
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("no eval report", err)
+
+    def test_eval_run_needs_a_store_and_an_agent(self) -> None:
+        dataset = self._dataset([settled("case_one", WHEN, loss=True, top10=90)])
+        no_store, _, no_store_err = self._run(str(dataset), "--as-of", AS_OF.isoformat())
+        self.assertEqual(no_store, 1)
+        self.assertIn("pass --db", no_store_err)
+        no_agent, _, no_agent_err = self._run(str(dataset), "--db", str(self.path), "--as-of", AS_OF.isoformat())
+        self.assertEqual(no_agent, 2)
+        self.assertIn("pass --db and --agent", no_agent_err)
+
+
+class NoiseInductionTests(unittest.TestCase):
+    def test_a_pure_noise_book_barely_proposes_any_rule(self) -> None:
+        total = 0
+        for seed in range(10):
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            store = Store(Path(directory.name) / "noise.db")
+            try:
+                rng = random.Random(seed)
+                for index in range(40):
+                    facts = {
+                        "top10_holders_pct": rng.choice([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]),
+                        "liquidity_usd": rng.choice([1000, 5000, 10000, 50000]),
+                        "price_usd": 1,
+                        "sol_price_usd": 100,
+                    }
+                    item = case(f"noise_{seed}_{index}", WHEN + timedelta(hours=index), facts=facts)
+                    store.record_case(item)
+                    loss = rng.random() < 0.5
+                    record = outcome(
+                        item.id,
+                        WHEN + timedelta(hours=index, minutes=30),
+                        label="loss" if loss else "win",
+                    ).model_copy(
+                        update={
+                            "pnl_usd": -10.0 if loss else 10.0,
+                            "attribution": Attribution(
+                                benchmark="SOL",
+                                benchmark_return_pct=0.0,
+                                excess_return_pct=-5.0 if loss else 5.0,
+                            ),
+                        }
+                    )
+                    store.record_outcome(record)
+                result = consolidate(
+                    store,
+                    now=LATER,
+                    agent_id=AGENT,
+                    draft=lambda condition, cases: "Synthetic noise fixture.",
+                )
+                total += len(result.proposed)
+                for version in result.proposed:
+                    self.assertEqual(version.status, "proposed")
+                    self.assertEqual(version.effect.type, "skip")
+                    self.assertEqual(version.agent_id, AGENT)
+                for version in store.rule_versions(LATER):
+                    self.assertEqual(version.status, "proposed")
+            finally:
+                store.close()
+        self.assertLessEqual(total, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

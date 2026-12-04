@@ -1,16 +1,51 @@
-"""Walk-forward eval. Arms differ by the memory they are allowed to see."""
+"""Walk-forward eval. Five arms differ by the memory they are allowed to see."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from random import Random
 
-from prior.core.conditions import matches
 from prior.core.models import ArmSummary, Case, EvalSummary, RuleVersion
 from prior.core.time import as_utc
 from prior.sdk.models import new_id
+from prior.services.consolidate import MIN_EVIDENCE, consolidate
+from prior.services.policy import PROCEED, SKIP, DecisionHint, decide, excess
+from prior.services.similar import Neighbour, nearest, similarity
 from prior.store.ports import CaseStore
 
-ARMS = ("no_memory", "prior", "shuffled")
+ARMS = ("no_memory", "raw_notes", "rules_no_checkback", "prior", "shuffled")
+BASELINE = "no_memory"
+TREATMENT = "prior"
+CONTROL_ARMS = ("raw_notes", "rules_no_checkback")
+TREATMENT_ARMS = ("prior", "shuffled")
+HOLDOUT_FRACTION = 0.2
+RESAMPLES = 1000
+CONFIDENCE = 0.95
+
+Decisions = dict[str, tuple[DecisionHint, float | None]]
+
+
+@dataclass
+class _Memory:
+    """One arm's own store. Consolidation reads and writes here, never the real store."""
+
+    stored_cases: tuple[Case, ...] = ()
+    stored_rules: tuple[RuleVersion, ...] = ()
+
+    def cases(self, clock: datetime) -> tuple[Case, ...]:
+        cutoff = as_utc(clock)
+        return tuple(
+            case for case in self.stored_cases if as_utc(case.decided_at) <= cutoff and as_utc(case.known_at) <= cutoff
+        )
+
+    def rule_versions(self, clock: datetime) -> tuple[RuleVersion, ...]:
+        cutoff = as_utc(clock)
+        return tuple(rule for rule in self.stored_rules if as_utc(rule.known_at) <= cutoff)
+
+    def record_rule(self, rule: RuleVersion) -> RuleVersion:
+        return rule
 
 
 def walk_forward(store: CaseStore, *, now: datetime, agent_id: str, seed: int = 0) -> EvalSummary:
@@ -20,52 +55,23 @@ def walk_forward(store: CaseStore, *, now: datetime, agent_id: str, seed: int = 
             (
                 case
                 for case in store.cases(clock)
-                if case.agent_id == agent_id and case.decided_at <= clock
+                if case.agent_id == agent_id and as_utc(case.decided_at) <= clock
             ),
             key=lambda case: (case.decided_at, case.id),
         )
     )
-    counts = {arm: 0 for arm in ARMS}
-    excess = {arm: [] for arm in ARMS}
-    disagreements: list[str] = []
     pairing = _derangement([case.id for case in cases], seed)
-    for case in cases:
-        rules = tuple(
-            rule
-            for rule in store.memory_versions(case.decided_at)
-            if rule.agent_id == agent_id and rule.status == "current"
-        )
-        similar = _similar(case, cases)
-        shuffled = _similar_by_id(cases, pairing.get(case.id))
-        decisions = {
-            "no_memory": _checklist(case),
-            "prior": _policy(case, rules, similar),
-            "shuffled": _policy(case, rules, shuffled),
-        }
-        recorded_excess = _excess(case)
-        for arm, action in decisions.items():
-            if action == "skip":
-                counts[arm] += 1
-            if recorded_excess is not None and action == "proceed":
-                excess[arm].append(recorded_excess)
-        if len(set(decisions.values())) > 1:
-            disagreements.append(case.id)
+    decisions = {arm: _run_arm(arm, cases, agent_id=agent_id, pairing=pairing) for arm in ARMS}
     report = EvalSummary(
         id=new_id("eval"),
         dataset=agent_id,
         mode="walk_forward",
-        arms=tuple(
-            ArmSummary(
-                name=arm,
-                metrics={
-                    "skip_count": counts[arm],
-                    "cases": len(cases),
-                    "mean_excess_when_proceed": _mean(excess[arm]),
-                },
-            )
-            for arm in ARMS
+        arms=tuple(ArmSummary(name=arm, metrics=_metrics(cases, decisions[arm])) for arm in ARMS),
+        holdout=_holdout(cases, decisions),
+        deltas=_deltas(cases, decisions, seed=seed),
+        disagreements=tuple(
+            case.id for case in cases if len({decisions[arm][case.id][0] for arm in ARMS}) > 1
         ),
-        disagreements=tuple(disagreements),
         known_at=clock,
         trace_id=new_id("tr"),
         synthetic=all(case.synthetic for case in cases) if cases else True,
@@ -73,33 +79,156 @@ def walk_forward(store: CaseStore, *, now: datetime, agent_id: str, seed: int = 
     return store.save_eval(report)
 
 
-def _policy(case: Case, rules: tuple[RuleVersion, ...], similar: tuple[Case, ...]) -> str:
-    cutoff = as_utc(case.decided_at)
-    for rule in rules:
-        if rule.known_at > cutoff or rule.valid_from > cutoff:
+def _run_arm(name: str, cases: tuple[Case, ...], *, agent_id: str, pairing: dict[str, str]) -> Decisions:
+    floor = MIN_EVIDENCE if name in TREATMENT_ARMS else 1
+    decisions: Decisions = {}
+    stated: list[Case] = []
+    adopted: dict[str, RuleVersion] = {}
+    for case in cases:
+        cutoff = as_utc(case.decided_at)
+        if name == BASELINE:
+            decisions[case.id] = (_checklist(case), None)
             continue
-        if rule.valid_to is not None and not cutoff < rule.valid_to:
+        hint, multiplier = decide(
+            case.snapshot.facts,
+            rules=tuple(adopted.values()),
+            neighbours=_neighbours(name, case, cases, cutoff, pairing),
+            cutoff=cutoff,
+        )
+        decisions[case.id] = (hint, multiplier)
+        stated.append(case.model_copy(update={"action": SKIP if hint == SKIP else case.action}))
+        memory = _Memory(
+            stored_cases=_settled(stated, cutoff, checkbacks=name != "rules_no_checkback"),
+            stored_rules=tuple(adopted.values()),
+        )
+        result = consolidate(memory, now=cutoff, agent_id=agent_id, min_evidence=floor)
+        for proposal in result.proposed:
+            adopted.setdefault(proposal.id, proposal.model_copy(update={"status": "current"}))
+    return decisions
+
+
+def _neighbours(
+    name: str, case: Case, cases: tuple[Case, ...], cutoff: datetime, pairing: dict[str, str]
+) -> tuple[Neighbour, ...]:
+    if name in CONTROL_ARMS:
+        return ()
+    pool = tuple(other for other in cases if other.id != case.id and as_utc(other.decided_at) <= cutoff)
+    if name == TREATMENT:
+        return nearest(
+            case.snapshot.facts,
+            pool,
+            as_of=cutoff,
+            mint=case.instrument.mint,
+            subject_id=case.subject_id,
+        )
+    other = next((item for item in pool if item.id == pairing.get(case.id)), None)
+    if other is None:
+        return ()
+    return (Neighbour(case=other, similarity=similarity(case.snapshot.facts, other.snapshot.facts)),)
+
+
+def _settled(cases: list[Case], cutoff: datetime, *, checkbacks: bool) -> tuple[Case, ...]:
+    kept: list[Case] = []
+    for case in cases:
+        outcome = case.outcome
+        if outcome is None or getattr(outcome, "status", None) != "settled":
             continue
-        if rule.effect.type == "skip" and matches(rule.condition, case.snapshot.facts, cutoff):
-            return "skip"
-    losses = [
-        other
-        for other in similar
-        if other.id != case.id
-        and other.outcome is not None
-        and getattr(other.outcome, "status", None) == "settled"
-        and getattr(other.outcome, "label", None) == "loss"
-        and (_excess(other) or 0) < 0
-        and other.outcome.known_at <= cutoff
+        if as_utc(outcome.known_at) > cutoff:
+            continue
+        if not checkbacks and str(getattr(outcome, "settled_by", "")).startswith("checkback:"):
+            continue
+        kept.append(case)
+    return tuple(kept)
+
+
+def _metrics(cases: tuple[Case, ...], decisions: Decisions) -> dict[str, float | int | None]:
+    skipped = [case for case in cases if decisions[case.id][0] == SKIP]
+    values = [
+        weighted
+        for case in cases
+        if decisions[case.id][0] != SKIP and (weighted := _weighted(case, decisions[case.id])) is not None
     ]
-    if losses and _shares_fact(case, losses[0]):
-        return "skip"
-    return "proceed"
+    avoided = [value for case in skipped if (value := excess(case)) is not None and value < 0]
+    missed = [value for case in skipped if (value := excess(case)) is not None and value > 0]
+    return {
+        "skip_count": len(skipped),
+        "cases": len(cases),
+        "total_excess_pct": sum(values) if values else None,
+        "mean_excess_when_proceed": _mean(values),
+        "win_rate": (sum(1 for value in values if value > 0) / len(values)) if values else None,
+        "losses_avoided_usd": _sum(
+            _pnl(case) for case in skipped if (value := excess(case)) is not None and value < 0
+        ),
+        "losses_avoided_pct": _mean([-value for value in avoided]),
+        "good_trades_missed_count": len(missed),
+        "good_trades_missed_usd": _sum(
+            _pnl(case) for case in skipped if (value := excess(case)) is not None and value > 0
+        ),
+    }
 
 
-def _checklist(case: Case) -> str:
+def _holdout(cases: tuple[Case, ...], decisions: dict[str, Decisions]) -> dict[str, dict[str, float | int | None]]:
+    count = _holdout_count(len(cases))
+    if count == 0:
+        return {}
+    tail = cases[-count:]
+    return {arm: _metrics(tail, decisions[arm]) for arm in ARMS}
+
+
+def _holdout_count(total: int) -> int:
+    if total < 2:
+        return 0
+    return min(max(1, round(HOLDOUT_FRACTION * total)), total - 1)
+
+
+def _deltas(cases: tuple[Case, ...], decisions: dict[str, Decisions], *, seed: int) -> dict[str, dict[str, float | None]]:
+    pairs: list[tuple[Case, float, float]] = []
+    for case in cases:
+        base = _weighted(case, decisions[BASELINE][case.id])
+        treat = _weighted(case, decisions[TREATMENT][case.id])
+        if base is None or treat is None:
+            continue
+        pairs.append((case, base, treat))
+    if not pairs:
+        return {}
+    base_mean = _mean([base for _, base, _ in pairs])
+    treat_mean = _mean([treat for _, _, treat in pairs])
+    if base_mean is None or treat_mean is None:
+        return {}
+    observed = treat_mean - base_mean
+    low, high = _bootstrap(pairs, seed=seed)
+    return {f"{TREATMENT} - {BASELINE}": {"mean_excess_pct": observed, "ci_low": low, "ci_high": high}}
+
+
+def _bootstrap(pairs: list[tuple[Case, float, float]], *, seed: int) -> tuple[float, float]:
+    blocks: dict[date, list[tuple[float, float]]] = {}
+    for case, base, treat in pairs:
+        blocks.setdefault(as_utc(case.decided_at).date(), []).append((base, treat))
+    groups = list(blocks.values())
+    rng = Random(seed)
+    samples: list[float] = []
+    for _ in range(RESAMPLES):
+        picked = [groups[rng.randrange(len(groups))] for _ in groups]
+        base = [value for group in picked for value, _ in group]
+        treat = [value for group in picked for _, value in group]
+        samples.append(sum(treat) / len(treat) - sum(base) / len(base))
+    samples.sort()
+    low = _quantile(samples, (1.0 - CONFIDENCE) / 2.0)
+    high = _quantile(samples, 1.0 - (1.0 - CONFIDENCE) / 2.0)
+    return low, high
+
+
+def _quantile(values: list[float], q: float) -> float:
+    position = q * (len(values) - 1)
+    lower = int(position)
+    upper = min(lower + 1, len(values) - 1)
+    weight = position - lower
+    return values[lower] * (1.0 - weight) + values[upper] * weight
+
+
+def _checklist(case: Case) -> DecisionHint:
     try:
-        from prior.checklist.decision import decide
+        from prior.checklist.decision import decide as checklist_decide
         from prior.checklist.models import Context, Fact
 
         facts = {
@@ -113,31 +242,20 @@ def _checklist(case: Case) -> str:
             decision_time=case.decided_at,
             facts=facts,
         )
-        result = decide(context, [])
+        result = checklist_decide(context, [])
     except (TypeError, ValueError):
-        return "proceed"
-    return "skip" if result.action == "decline" else "proceed"
+        return PROCEED
+    return SKIP if result.action == "decline" else PROCEED
 
 
-def _similar(case: Case, cases: tuple[Case, ...]) -> tuple[Case, ...]:
-    cutoff = as_utc(case.decided_at)
-    return tuple(
-        other
-        for other in cases
-        if other.id != case.id and other.decided_at <= cutoff and other.instrument.mint != case.instrument.mint
-    )
-
-
-def _similar_by_id(cases: tuple[Case, ...], other_id: str | None) -> tuple[Case, ...]:
-    if other_id is None:
-        return ()
-    return tuple(case for case in cases if case.id == other_id)
-
-
-def _shares_fact(case: Case, other: Case) -> bool:
-    left = {key for key, value in case.snapshot.facts.items() if isinstance(value, (int, float)) and key not in {"price_usd", "sol_price_usd"}}
-    right = {key for key, value in other.snapshot.facts.items() if isinstance(value, (int, float)) and key not in {"price_usd", "sol_price_usd"}}
-    return bool(left & right)
+def _weighted(case: Case, decision: tuple[DecisionHint, float | None]) -> float | None:
+    value = excess(case)
+    if value is None:
+        return None
+    if decision[0] == SKIP:
+        return 0.0
+    multiplier = decision[1] if decision[1] is not None else 1.0
+    return value * multiplier
 
 
 def _derangement(ids: list[str], seed: int) -> dict[str, str]:
@@ -147,14 +265,14 @@ def _derangement(ids: list[str], seed: int) -> dict[str, str]:
     return {case_id: ids[(index + shift) % len(ids)] for index, case_id in enumerate(ids)}
 
 
-def _excess(case: Case) -> float | None:
-    attribution = getattr(getattr(case, "outcome", None), "attribution", None)
-    if attribution is None:
-        return None
-    return attribution.excess_return_pct
+def _pnl(case: Case) -> float | None:
+    return getattr(getattr(case, "outcome", None), "pnl_usd", None)
+
+
+def _sum(values: Iterable[float | None]) -> float | None:
+    kept = [value for value in values if value is not None]
+    return sum(kept) if kept else None
 
 
 def _mean(values: list[float]) -> float | None:
-    if not values:
-        return None
-    return sum(values) / len(values)
+    return sum(values) / len(values) if values else None

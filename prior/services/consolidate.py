@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from math import comb
 from typing import Any
 
 from prior.core.conditions import matches
@@ -70,11 +71,17 @@ def consolidate(
     )
     proposed: list[RuleVersion] = []
     candidates = 0
-    under = [case for case in considered if _excess(case) is not None and _excess(case) < 0]
+    under = [
+        case
+        for case in considered
+        if case.action != "skip" and _excess(case) is not None and _excess(case) < 0
+    ]
     condition = _condition_from(under)
     if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
         candidates += 1
-        if _passes_fdr(len(under)):
+        matched = [case for case in considered if matches(condition, case.snapshot.facts, case.decided_at)]
+        hits = sum(1 for case in matched if _excess(case) is not None and _excess(case) < 0)
+        if _passes_fdr(hits, len(matched)):
             proposed.append(_write(store, under, condition, clock, agent_id, writer, handle="R-evidence"))
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
@@ -124,8 +131,7 @@ def _condition_from(cases: list[Case]) -> dict[str, Any] | None:
     shared = set(cases[0].snapshot.facts)
     for case in cases[1:]:
         shared &= set(case.snapshot.facts)
-    shared = {fact for fact in shared if not _is_price(fact)}
-    for fact in sorted(shared):
+    for fact in sorted(shared, key=lambda fact: (_is_price(fact), fact)):
         values = [_number(case.snapshot.facts.get(fact)) for case in cases]
         if any(value is None for value in values):
             continue
@@ -199,11 +205,24 @@ def _leaf(condition: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _passes_fdr(n_negative: int) -> bool:
-    if n_negative < 1:
+def _passes_fdr(hits: int, matched: int) -> bool:
+    """Gate a candidate on the chance that its loss count is a coin flip.
+
+    hits of matched cases losing is evidence only when a fair coin rarely
+    produces that many; testing one candidate at a time makes the
+    Benjamini-Hochberg q its own p-value.
+    """
+
+    if hits < 1 or matched < hits:
         return False
-    p_value = 0.5 ** n_negative
+    p_value = _binomial_tail(hits, matched)
     return benjamini_hochberg_q([p_value])[0] <= FDR_Q
+
+
+def _binomial_tail(hits: int, matched: int) -> float:
+    """P(X >= hits) for X ~ Binomial(matched, 0.5)."""
+
+    return sum(comb(matched, k) for k in range(hits, matched + 1)) / 2**matched
 
 
 def benjamini_hochberg_q(p_values: list[float]) -> list[float]:

@@ -12,6 +12,7 @@ from prior.core.models import CheckBack, CheckBackReading
 from prior.core.time import as_utc
 from prior.services.benchmark import SOL_MINT
 from prior.services.checkback import MAX_ATTEMPTS, RETRY_BACKOFF
+from prior.services.killswitch import pause_failing
 from prior.services.settle import NotSettleable, settle_from_readings
 from prior.store.ports import CaseStore
 
@@ -281,3 +282,4 @@ def _append_outcome(store: CaseStore, case_id: str, read_at: datetime | None = N
     if previous is not None and previous.version == outcome.version:
         return
     store.record_outcome(outcome)
+    pause_failing(store, now=as_utc(outcome.known_at))

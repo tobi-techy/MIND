@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from prior.core.models import LookaheadAudit, RetrievedItem, TouchedObject
+from prior.core.models import CaseWarning, LookaheadAudit, RetrievedItem, TouchedObject, warning_id
 from prior.core.time import as_utc
+from prior.sdk.time import utc_now
 from prior.recall import recall
 from prior.store import Store
 
 
-def replay(store: Store, case_id: str) -> LookaheadAudit:
+def replay(store: Store, case_id: str, *, now: datetime | None = None) -> LookaheadAudit:
     record = store.decision_record(case_id)
     cutoff = as_utc(record.decided_at)
     violations: list[str] = []
@@ -61,6 +62,8 @@ def replay(store: Store, case_id: str) -> LookaheadAudit:
 
     excluded = visible.excluded_as_future
     passed = replay_match and not violations and (max_known is None or max_known <= cutoff)
+    if not passed:
+        _warn(store, record.id, violations, now)
     return LookaheadAudit(
         case_id=record.id,
         cutoff=cutoff,
@@ -75,6 +78,24 @@ def replay(store: Store, case_id: str) -> LookaheadAudit:
             "cases": excluded.cases,
         },
         passed=passed,
+    )
+
+
+def _warn(store: Store, case_id: str, violations: list[str], now: datetime | None) -> None:
+    """Persist the replay-stage warning only when the store offers append_warning."""
+    append = getattr(store, "append_warning", None)
+    if append is None:
+        return
+    text = "; ".join(violations) if violations else "replay_match is false"
+    append(
+        CaseWarning(
+            id=warning_id(case_id, "replay", text),
+            case_id=case_id,
+            stage="replay",
+            text=text,
+            known_at=as_utc(now) if now is not None else utc_now(),
+            synthetic=store.decision_record(case_id).synthetic,
+        )
     )
 
 

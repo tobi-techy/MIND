@@ -13,6 +13,7 @@ from prior.core.errors import PriorError
 from prior.core.models import (
     ApiKey,
     Case,
+    CaseWarning,
     CheckBack,
     CheckBackReading,
     EvalSummary,
@@ -21,9 +22,12 @@ from prior.core.models import (
     RuleChange,
     RuleVersion,
     Subject,
+    warning_id,
 )
 from prior.core.time import VisibleAt, as_utc, visible_at
 from prior.services.checkback import MAX_ATTEMPTS, schedule_checkbacks
+
+SETTLE_NO_ATTRIBUTION = "outcome settled without attribution"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases (
@@ -104,6 +108,13 @@ CREATE TABLE IF NOT EXISTS idempotency (
     known_at TEXT NOT NULL,
     PRIMARY KEY (key_id, idem_key)
 );
+CREATE TABLE IF NOT EXISTS case_warnings (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cases_seen (id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes_seen (
     case_id TEXT NOT NULL,
@@ -125,6 +136,8 @@ _APPEND_ONLY = (
     ("readings_no_delete", "checkback_readings", "DELETE"),
     ("executions_no_update", "executions", "UPDATE"),
     ("executions_no_delete", "executions", "DELETE"),
+    ("warnings_no_update", "case_warnings", "UPDATE"),
+    ("warnings_no_delete", "case_warnings", "DELETE"),
     ("rule_changes_no_update", "rule_changes", "UPDATE"),
     ("rule_changes_no_delete", "rule_changes", "DELETE"),
     ("api_keys_no_update", "api_keys", "UPDATE"),
@@ -222,14 +235,23 @@ class Store:
             },
             cutoff,
         )
+        checkbacks = self._checkbacks_by_case()
+        readings = self._readings_by_checkback()
+        warnings = self._warnings_by_case()
         return VisibleAt(
             as_of=view.as_of,
-            cases=tuple(self._decorate_case(case, cutoff) for case in view.cases),
+            cases=tuple(
+                self._decorate_case(
+                    case, cutoff, checkbacks=checkbacks, readings=readings, warnings=warnings
+                )
+                for case in view.cases
+            ),
             outcomes=view.outcomes,
             rule_versions=view.rule_versions,
             subjects=view.subjects,
             pending_outcome_case_ids=view.pending_outcome_case_ids,
             excluded_as_future=view.excluded_as_future,
+            closed_rule_versions=view.closed_rule_versions,
         )
 
     def cases(self, as_of: datetime) -> tuple[Case, ...]:
@@ -301,7 +323,20 @@ class Store:
         self._bound(case.known_at, self._input_times(case.inputs))
         if self._conn.execute("SELECT 1 FROM cases WHERE id = ?", (case.id,)).fetchone():
             raise PriorError("conflict", f"case {case.id} already exists", field="id")
-        stored = case.model_copy(update={"outcome": None, "check_backs": (), "execution": None})
+        if "arm" in case.snapshot.facts:
+            raise PriorError(
+                "invalid_request",
+                "arm belongs on the case, not in snapshot.facts",
+                field="arm",
+            )
+        if case.check_backs:
+            raise PriorError(
+                "invalid_request",
+                "check-backs are scheduled by the store, not handed in",
+                field="check_backs",
+            )
+        stored = case.model_copy(update={"outcome": None, "check_backs": (), "warnings": ()})
+        execution = case.execution
         try:
             self._conn.execute(
                 "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at) VALUES (?, ?, ?, ?, ?)",
@@ -315,11 +350,24 @@ class Store:
             )
             for item in schedule_checkbacks(stored):
                 self._insert_checkback(item)
+            if execution is not None:
+                self._insert_execution(execution)
+            for warning in case.warnings:
+                self._insert_warning(
+                    CaseWarning(
+                        id=warning_id(stored.id, "record", warning),
+                        case_id=stored.id,
+                        stage="record",
+                        text=warning,
+                        known_at=stored.recorded_at,
+                        synthetic=stored.synthetic,
+                    )
+                )
             self._conn.commit()
         except Exception:
             self._conn.rollback()
             raise
-        return stored
+        return self._decorate_case(stored, stored.recorded_at)
 
     def record_outcome(self, outcome: Outcome) -> Outcome:
         case = self._require_case(outcome.case_id)
@@ -343,6 +391,17 @@ class Store:
             )
         except sqlite3.IntegrityError as exc:
             raise PriorError("conflict", f"outcome {outcome.case_id} v{outcome.version} exists") from exc
+        if outcome.attribution is None:
+            self._insert_warning(
+                CaseWarning(
+                    id=warning_id(outcome.case_id, "settle", SETTLE_NO_ATTRIBUTION),
+                    case_id=outcome.case_id,
+                    stage="settle",
+                    text=SETTLE_NO_ATTRIBUTION,
+                    known_at=outcome.known_at,
+                    synthetic=outcome.synthetic,
+                )
+            )
         self._conn.commit()
         return outcome
 
@@ -465,12 +524,40 @@ class Store:
 
     def record_execution(self, execution: Execution) -> Execution:
         self._require_case(execution.case_id)
+        self._insert_execution(execution)
+        self._conn.commit()
+        return execution
+
+    def _insert_execution(self, execution: Execution) -> None:
         self._conn.execute(
             "INSERT INTO executions (case_id, version, known_at, payload) VALUES (?, ?, ?, ?)",
             (execution.case_id, execution.version, execution.known_at.isoformat(), execution.model_dump_json()),
         )
+
+    def append_warning(self, warning: CaseWarning) -> CaseWarning:
+        self._require_case(warning.case_id)
+        self._insert_warning(warning)
         self._conn.commit()
-        return execution
+        return warning
+
+    def _insert_warning(self, warning: CaseWarning) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO case_warnings (id, case_id, stage, known_at, payload) VALUES (?, ?, ?, ?, ?)",
+            (
+                warning.id,
+                warning.case_id,
+                warning.stage,
+                warning.known_at.isoformat(),
+                warning.model_dump_json(),
+            ),
+        )
+
+    def case_warnings(self, case_id: str) -> tuple[CaseWarning, ...]:
+        rows = self._conn.execute(
+            "SELECT payload FROM case_warnings WHERE case_id = ? ORDER BY known_at, id",
+            (case_id,),
+        ).fetchall()
+        return tuple(CaseWarning.model_validate_json(row["payload"]) for row in rows)
 
     def get_rule(self, rule_id: str) -> RuleVersion:
         matched = [rule for rule in self._load_rules() if rule.id == rule_id or rule.handle == rule_id]
@@ -483,7 +570,7 @@ class Store:
 
     def record_rule_change(self, change: RuleChange) -> RuleChange:
         self._conn.execute(
-            "INSERT INTO rule_changes (id, rule_version_id, known_at, payload) VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO rule_changes (id, rule_version_id, known_at, payload) VALUES (?, ?, ?, ?)",
             (change.id, change.rule_version_id, change.known_at.isoformat(), change.model_dump_json()),
         )
         self._conn.commit()
@@ -630,21 +717,52 @@ class Store:
             ),
         )
 
-    def _decorate_case(self, case: Case, cutoff: datetime) -> Case:
-        checkbacks = []
-        for item in self.case_checkbacks(case.id):
+    def _checkbacks_by_case(self) -> dict[str, list[CheckBack]]:
+        grouped: dict[str, list[CheckBack]] = {}
+        for item in self._load_checkbacks():
+            grouped.setdefault(item.case_id, []).append(item)
+        return grouped
+
+    def _readings_by_checkback(self) -> dict[str, list[CheckBackReading]]:
+        grouped: dict[str, list[CheckBackReading]] = {}
+        for row in self._load_readings():
+            grouped.setdefault(row.checkback_id, []).append(row)
+        return grouped
+
+    def _warnings_by_case(self) -> dict[str, list[CaseWarning]]:
+        rows = self._conn.execute(
+            "SELECT payload FROM case_warnings ORDER BY known_at, id"
+        ).fetchall()
+        grouped: dict[str, list[CaseWarning]] = {}
+        for row in rows:
+            item = CaseWarning.model_validate_json(row["payload"])
+            grouped.setdefault(item.case_id, []).append(item)
+        return grouped
+
+    def _decorate_case(
+        self,
+        case: Case,
+        cutoff: datetime,
+        *,
+        checkbacks: dict[str, list[CheckBack]] | None = None,
+        readings: dict[str, list[CheckBackReading]] | None = None,
+        warnings: dict[str, list[CaseWarning]] | None = None,
+    ) -> Case:
+        checkbacks = self._checkbacks_by_case() if checkbacks is None else checkbacks
+        readings = self._readings_by_checkback() if readings is None else readings
+        warnings = self._warnings_by_case() if warnings is None else warnings
+        visible_checkbacks = []
+        for item in checkbacks.get(case.id, ()):
             if item.known_at > cutoff:
                 continue
-            readings = [
-                row
-                for row in self.checkback_readings(item.id)
-                if row.known_at <= cutoff
+            item_readings = [
+                row for row in readings.get(item.id, ()) if row.known_at <= cutoff
             ]
-            if not readings:
-                checkbacks.append(item)
+            if not item_readings:
+                visible_checkbacks.append(item)
                 continue
-            latest = readings[-1]
-            checkbacks.append(
+            latest = item_readings[-1]
+            visible_checkbacks.append(
                 item.model_copy(
                     update={
                         "status": latest.status,
@@ -660,7 +778,16 @@ class Store:
                 )
             )
         execution = self._execution_at(case.id, cutoff)
-        return case.model_copy(update={"check_backs": tuple(checkbacks), "execution": execution})
+        visible_warnings = tuple(
+            item.text for item in warnings.get(case.id, ()) if item.known_at <= cutoff
+        )
+        return case.model_copy(
+            update={
+                "check_backs": tuple(visible_checkbacks),
+                "execution": execution,
+                "warnings": visible_warnings,
+            }
+        )
 
     def _execution_at(self, case_id: str, cutoff: datetime) -> Execution | None:
         rows = self._conn.execute(
@@ -686,7 +813,8 @@ class Store:
                 closed.append(rule)
                 continue
             earliest = min(applicable, key=lambda item: item.at)
-            status = "revoked" if any(item.change == "revoked" for item in applicable) else "replaced"
+            kinds = {item.change for item in applicable}
+            status = "revoked" if "revoked" in kinds else "paused" if "paused" in kinds else "replaced"
             closed.append(rule.model_copy(update={"valid_to": earliest.at, "status": status}))
         return tuple(closed)
 

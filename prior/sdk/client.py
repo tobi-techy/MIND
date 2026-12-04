@@ -221,6 +221,7 @@ class Prior:
         reasoning: str | None = None,
         size_usd: float | None = None,
         kind: str | None = None,
+        arm: str | None = None,
         seen_at: datetime | str | None = None,
         decided_at: datetime | str | None = None,
         recorded_at: datetime | str | None = None,
@@ -242,6 +243,7 @@ class Prior:
                 reasoning=reasoning,
                 size_usd=size_usd,
                 kind=kind,
+                arm=arm,
                 seen_at=seen_at,
                 decided_at=decided_at,
                 recorded_at=recorded_at,
@@ -344,6 +346,7 @@ class Prior:
         reasoning: str | None,
         size_usd: float | None,
         kind: str | None,
+        arm: str | None,
         seen_at: datetime | str | None,
         decided_at: datetime | str | None,
         recorded_at: datetime | str | None,
@@ -383,6 +386,10 @@ class Prior:
             body["agent_id"] = agent
         if synthetic is not None:
             body["synthetic"] = synthetic
+        if arm is not None:
+            if not isinstance(arm, str) or not arm:
+                raise PriorValidationError("arm must be a non-empty string")
+            body["arm"] = arm
         if kind is not None:
             if kind not in _KINDS:
                 raise PriorValidationError(f"kind is not a market kind: {kind}")
@@ -535,6 +542,7 @@ def _case_fields(item: Any) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise PriorValidationError("case row is not an object")
     fields = dict(item)
+    fields.setdefault("warnings", [])
     instrument = fields.get("instrument")
     if isinstance(instrument, dict):
         fields.setdefault("symbol", instrument.get("symbol"))

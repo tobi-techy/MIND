@@ -1,9 +1,17 @@
-"""Local Prior. Recall advises. It does not decide."""
+"""One package. Recall advises. It does not decide.
+
+`Prior.local(path)` returns the store facade: record a `Case`, append outcomes and
+rule versions, recall against a cutoff, replay, and run the leak test. `Prior(store)`
+returns the same facade for callers written before the split.
+`Prior(api_key=...)` is the hosted client; `prior.sdk.Prior` is the client over a
+local store port.
+"""
 
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from prior.core.errors import PriorError
 from prior.core.models import (
@@ -16,9 +24,13 @@ from prior.core.models import (
     Snapshot,
     Subject,
 )
-from prior.core.time import VisibleAt
+from prior.core.time import VisibleAt, as_utc
 from prior.recall import recall as recall_at
 from prior.replay import replay as replay_case
+from prior.sdk.client import Prior as _Client
+from prior.sdk.errors import PriorValidationError
+from prior.sdk.models import CasePage, CaseView, LeakTestReport, RecordedCase
+from prior.sdk.spine import SpinePort, honesty_report
 from prior.store import Store
 
 __all__ = [
@@ -27,21 +39,140 @@ __all__ = [
     "Outcome",
     "Prior",
     "PriorError",
+    "PriorStore",
     "RuleVersion",
     "Snapshot",
     "Subject",
 ]
 
 
-class Prior:
+class _Borrowed:
+    """Hands the store to the client port without letting the client close it."""
+
     def __init__(self, store: Store) -> None:
         self._store = store
 
-    @classmethod
-    def local(cls, path: str | Path) -> Prior:
-        return cls(Store(path))
-
     def record(self, case: Case) -> Case:
+        return self._store.record_case(case)
+
+    def recall(
+        self,
+        snapshot: Snapshot,
+        cutoff: datetime,
+        *,
+        agent_id: str,
+        subject_id: str | None = None,
+    ) -> RecallResult:
+        return recall_at(
+            self._store.visible_at(cutoff),
+            snapshot,
+            cutoff,
+            agent_id=agent_id,
+            subject_id=subject_id,
+        )
+
+    def cases(self, cutoff: datetime) -> tuple[Case, ...]:
+        return self._store.cases(cutoff)
+
+    def replay(self, case_id: str) -> LookaheadAudit:
+        return replay_case(self._store, case_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    def close(self) -> None:
+        return None
+
+
+class _Cases:
+    """`cases(as_of)` is the visible slice; `cases.list` and `cases.show` read the spec API."""
+
+    def __init__(self, owner: PriorStore) -> None:
+        self._owner = owner
+
+    def __call__(self, as_of: datetime | str) -> tuple[Case, ...]:
+        return self._owner.visible_at(as_of).cases
+
+    def list(self, **query: Any) -> CasePage:
+        return self._owner._client().cases.list(**query)
+
+    def show(self, case_id: str, *, as_of: datetime | str | None = None) -> CaseView:
+        return self._owner._client().cases.show(case_id, as_of=as_of)
+
+
+class PriorStore:
+    """The store facade. Answers store calls directly and the spec calls through the client."""
+
+    def __init__(
+        self,
+        store: Store,
+        *,
+        strict: bool = False,
+        timeout_ms: int = 300,
+        record_budget_ms: int = 50,
+        spill_path: str | Path | None = None,
+        retry_interval_s: float | None = 5.0,
+        agent_id: str | None = None,
+    ) -> None:
+        self._store = store
+        self._strict = strict
+        self._timeout_ms = timeout_ms
+        self._record_budget_ms = record_budget_ms
+        self._spill = Path(spill_path) if spill_path is not None else Path(".prior") / "spill.jsonl"
+        self._retry_interval_s = retry_interval_s
+        self._agent_id = agent_id
+        self._client_cache: _Client | None = None
+        self._closed = False
+        self._cases = _Cases(self)
+
+    @classmethod
+    def local(
+        cls,
+        path: str | Path,
+        *,
+        strict: bool = False,
+        timeout_ms: int = 300,
+        record_budget_ms: int = 50,
+        spill_path: str | Path | None = None,
+        retry_interval_s: float | None = 5.0,
+        agent_id: str | None = None,
+    ) -> PriorStore:
+        return cls(
+            Store(path),
+            strict=strict,
+            timeout_ms=timeout_ms,
+            record_budget_ms=record_budget_ms,
+            spill_path=spill_path if spill_path is not None else Path(str(path) + ".spill.jsonl"),
+            retry_interval_s=retry_interval_s,
+            agent_id=agent_id,
+        )
+
+    def _client(self) -> _Client:
+        if self._client_cache is None:
+            self._client_cache = _Client(
+                port=SpinePort(_Borrowed(self._store)),
+                strict=self._strict,
+                timeout_ms=self._timeout_ms,
+                record_budget_ms=self._record_budget_ms,
+                spill_path=self._spill,
+                retry_interval_s=self._retry_interval_s,
+                agent_id=self._agent_id,
+                require_agent=True,
+            )
+        return self._client_cache
+
+    @property
+    def cases(self) -> _Cases:
+        return self._cases
+
+    def record(self, case: Case | str, **fields: Any) -> Case | RecordedCase:
+        if isinstance(case, Case):
+            return self._record_case(case)
+        if isinstance(case, str):
+            return self._client().record(case, **fields)
+        raise PriorValidationError("record takes a Case or an action")
+
+    def _record_case(self, case: Case) -> Case:
         if case.recalled is None:
             visible = self._store.visible_at(case.decided_at)
             result = recall_at(
@@ -74,38 +205,83 @@ class Prior:
 
     def recall(
         self,
-        snapshot: Snapshot,
-        as_of: datetime,
+        snapshot: Snapshot | None = None,
+        cutoff: datetime | str | None = None,
         *,
-        agent_id: str,
+        agent_id: str | None = None,
         subject_id: str | None = None,
-    ) -> RecallResult:
-        visible = self._store.visible_at(as_of)
-        return recall_at(
-            visible,
-            snapshot,
-            visible.as_of,
-            agent_id=agent_id,
-            subject_id=subject_id,
-        )
+        **fields: Any,
+    ) -> RecallResult | Any:
+        if isinstance(snapshot, Snapshot):
+            if cutoff is None:
+                raise PriorValidationError("as_of is required")
+            agent = agent_id or self._agent_id
+            if not agent:
+                raise PriorValidationError("agent_id is required")
+            visible = self._store.visible_at(cutoff)
+            return recall_at(visible, snapshot, visible.as_of, agent_id=agent, subject_id=subject_id)
+        if snapshot is not None or cutoff is not None:
+            raise PriorValidationError("recall takes a Snapshot and a cutoff, or the spec keyword arguments")
+        return self._client().recall(agent_id=agent_id or self._agent_id, **fields)
 
     def replay(self, case_id: str) -> LookaheadAudit:
         return replay_case(self._store, case_id)
 
-    def visible_at(self, as_of: datetime) -> VisibleAt:
-        return self._store.visible_at(as_of)
+    def leak_test(self) -> LeakTestReport:
+        return honesty_report(self._store)
 
-    def cases(self, as_of: datetime) -> tuple[Case, ...]:
-        return self.visible_at(as_of).cases
+    def visible_at(self, as_of: datetime | str) -> VisibleAt:
+        return self._store.visible_at(as_utc(as_of))
 
-    def outcomes(self, as_of: datetime) -> tuple[Outcome, ...]:
+    def outcomes(self, as_of: datetime | str) -> tuple[Outcome, ...]:
         return self.visible_at(as_of).outcomes
 
-    def rule_versions(self, as_of: datetime) -> tuple[RuleVersion, ...]:
+    def rule_versions(self, as_of: datetime | str) -> tuple[RuleVersion, ...]:
         return self.visible_at(as_of).rule_versions
 
-    def subjects(self, as_of: datetime) -> tuple[Subject, ...]:
+    def subjects(self, as_of: datetime | str) -> tuple[Subject, ...]:
         return self.visible_at(as_of).subjects
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        client, self._client_cache = self._client_cache, None
+        if client is not None:
+            client.close()
         self._store.close()
+
+
+class Prior(_Client):
+    """The client. A store passed first returns a PriorStore, and `Prior.local` opens one."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        if cls is Prior and args:
+            first = args[0]
+            if isinstance(first, PriorStore):
+                return first
+            if hasattr(first, "record_case"):
+                return PriorStore(first)
+        return super().__new__(cls)
+
+    @classmethod
+    def local(
+        cls,
+        path: str | Path,
+        *,
+        strict: bool = False,
+        timeout_ms: int = 300,
+        record_budget_ms: int = 50,
+        spill_path: str | Path | None = None,
+        retry_interval_s: float | None = 5.0,
+        agent_id: str | None = None,
+    ) -> PriorStore:
+        return PriorStore.local(
+            path,
+            strict=strict,
+            timeout_ms=timeout_ms,
+            record_budget_ms=record_budget_ms,
+            spill_path=spill_path,
+            retry_interval_s=retry_interval_s,
+            agent_id=agent_id,
+        )

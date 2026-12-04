@@ -30,7 +30,7 @@ def _eval(condition: Any, facts: dict[str, Any], as_of: datetime) -> str:
 
 
 def _combine(parts: Any, facts: dict[str, Any], as_of: datetime, *, how: str) -> str:
-    if not isinstance(parts, list) or (how == "any" and not parts):
+    if not isinstance(parts, list) or not parts:
         return "no"
     states = [_eval(part, facts, as_of) for part in parts]
     if how == "any" and any(state == "yes" for state in states):

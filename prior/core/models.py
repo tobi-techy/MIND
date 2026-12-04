@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
@@ -214,7 +215,7 @@ class CheckBackReading(PriorModel):
 class RuleChange(PriorModel):
     id: str = Field(min_length=1)
     rule_version_id: str = Field(min_length=1)
-    change: Literal["replaced", "revoked"]
+    change: Literal["replaced", "revoked", "paused"]
     at: UtcDateTime
     known_at: UtcDateTime
     synthetic: bool
@@ -235,6 +236,17 @@ class ApiKey(PriorModel):
     synthetic: bool
 
 
+class CaseWarning(PriorModel):
+    """One stage's warning about one case. Append-only; reads union the stages."""
+
+    id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    stage: Literal["record", "settle", "replay"]
+    text: str = Field(min_length=1)
+    known_at: UtcDateTime
+    synthetic: bool
+
+
 class ArmSummary(PriorModel):
     name: str = Field(min_length=1)
     metrics: dict[str, float | int | None] = Field(default_factory=dict)
@@ -245,6 +257,8 @@ class EvalSummary(PriorModel):
     dataset: str | None = None
     mode: str | None = None
     arms: tuple[ArmSummary, ...] = ()
+    holdout: dict[str, dict[str, float | int | None]] = Field(default_factory=dict)
+    deltas: dict[str, dict[str, float | None]] = Field(default_factory=dict)
     disagreements: tuple[str, ...] = ()
     known_at: UtcDateTime
     trace_id: str | None = None
@@ -283,6 +297,7 @@ class Case(PriorModel):
     env: Literal["test", "live"] = "test"
     kind: Literal["spot", "prediction", "perp"] = "spot"
     action: Action
+    arm: str | None = None
     instrument: Instrument
     decided_at: UtcDateTime
     snapshot: Snapshot
@@ -295,6 +310,7 @@ class Case(PriorModel):
     size: Size | None = None
     execution: Execution | None = None
     check_backs: tuple[CheckBack, ...] = ()
+    warnings: tuple[str, ...] = ()
     trace_id: str | None = None
     outcome: CaseOutcome | None = None
 
@@ -311,7 +327,8 @@ class Page(PriorModel, Generic[T]):
 class RecallResult(PriorModel):
     trace_id: str
     as_of: UtcDateTime
-    decision_hint: Literal["skip", "proceed"]
+    decision_hint: Literal["skip", "size_down", "proceed"]
+    size_multiplier: float | None = None
     rules: tuple[dict[str, Any], ...]
     playbooks: tuple[dict[str, Any], ...] = ()
     similar_cases: tuple[dict[str, Any], ...] = ()
@@ -324,6 +341,12 @@ class TouchedObject(PriorModel):
     type: str
     id: str
     known_at: UtcDateTime
+
+
+def warning_id(case_id: str, stage: str, text: str) -> str:
+    """Deterministic warning id, so a repeated stage write is the same row."""
+    digest = hashlib.sha256(f"{case_id}:{stage}:{text}".encode()).hexdigest()[:20]
+    return f"cw_{digest}"
 
 
 class LookaheadAudit(PriorModel):

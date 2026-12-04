@@ -326,13 +326,25 @@ class CustomWrapTests(unittest.TestCase):
 
 
 class SpineBoundaryTests(unittest.TestCase):
-    def tearDown(self) -> None:
-        sys.modules.pop("prior.core.models", None)
-        sys.modules.pop("prior.core", None)
+    def setUp(self) -> None:
         import prior
 
-        if hasattr(prior, "core"):
-            delattr(prior, "core")
+        self._packages = {name: sys.modules.get(name) for name in ("prior.core", "prior.core.models")}
+        self._core_attribute = getattr(prior, "core", None)
+
+    def tearDown(self) -> None:
+        for name, module in self._packages.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+        import prior
+
+        if self._core_attribute is None:
+            if hasattr(prior, "core"):
+                delattr(prior, "core")
+        else:
+            prior.core = self._core_attribute
 
     def test_uses_core_execution_when_it_imports(self) -> None:
         core = types.ModuleType("prior.core")

@@ -1,10 +1,13 @@
 """Record one memecoin decision twice: with Prior recall, and without.
 
-The checklist is tracemind.decision.decide in both arms. This script does not
-sign, does not send a transaction, and does not invent a price. A Jupiter
-order is requested without ``taker``, so the response has no transaction to
-sign. Entry price is the order's ``outUsdValue`` over whole tokens, using
-``decimals`` from the Price API. If either is missing, ``price_usd`` is omitted.
+The checklist is prior.checklist.decide in both arms. The prior arm passes the
+rules recall returned at the decision time; the no-memory arm passes nothing.
+This script does not sign, does not send a transaction, and does not invent a
+price. A Jupiter order is requested without ``taker``, so the response has no
+transaction and nothing executes. The quote's ``outUsdValue`` over whole
+tokens is the ``quote_price`` on the execution, not the case entry price.
+``price_usd`` on a case comes only from an executed fill (``fill_price``). A
+case with no fill keeps no ``price_usd`` fact and says so in its warnings.
 
 Check-backs for a decision made now are left pending. A separate read of pool
 hour candles shows a late read using the due candle, or marking the horizon
@@ -27,12 +30,11 @@ from uuid import uuid4
 
 from prior.adapters.horizons import read_horizons
 from prior.adapters.jupiter import extract_jupiter
-from prior.core.models import Case, Instrument, Recalled, Snapshot
+from prior.checklist import Clause, Context, Fact, Skill, decide
+from prior.core.models import Case, Instrument, Recalled, RuleVersion, Snapshot
 from prior.core.time import as_utc
 from prior.recall import recall
 from prior.store.sqlite import Store
-from tracemind.decision import decide
-from tracemind.models import Context, Fact
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
 TOKEN_PROGRAMS = {
@@ -79,6 +81,7 @@ def main() -> int:
         "horizon_demo": horizon_demo,
         "price_usd": None if not recorded else recorded.get("price_usd"),
         "sol_price_usd": None if not recorded else recorded.get("sol_price_usd"),
+        "warnings": [] if not recorded else recorded.get("warnings", []),
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
     print(json.dumps({"accepted": summary["accepted"], "checked": len(checked), "out": str(args.out)}))
@@ -238,7 +241,7 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
     if isinstance(decimals, int) and not isinstance(decimals, bool):
         order["outputDecimals"] = decimals
     fields = extract_jupiter(order)
-    quote_price = fields.get("quote_price")
+    fill_price = fields.get("fill_price")
     sol_price = accepted.get("sol_price_usd")
     facts: dict[str, Any] = {
         "mint_authority_active": accepted["authority"]["mint_authority_active"],
@@ -250,10 +253,18 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
         "quote_out_usd": order.get("outUsdValue"),
         "quote_request_id": order.get("requestId"),
     }
-    if isinstance(quote_price, float):
-        facts["price_usd"] = quote_price
+    warnings: list[str] = []
+    if isinstance(fill_price, float):
+        facts["price_usd"] = fill_price
+    else:
+        warnings.append("no fill executed; price_usd is null until a swap fills")
     if isinstance(sol_price, (int, float)) and not isinstance(sol_price, bool):
         facts["sol_price_usd"] = sol_price
+    price_note = (
+        f"price_usd is the fill {fill_price}"
+        if isinstance(fill_price, float)
+        else "price_usd null, nothing executed"
+    )
     decided_at = order_at
     store = Store(path)
     try:
@@ -264,20 +275,21 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
             decided_at,
             agent_id="memecoin-spot",
         )
-        with_memory = decide(_context(accepted, decided_at), [])
+        memories = _memories(visible, recalled_raw, warnings)
+        with_memory = decide(_context(accepted, decided_at), memories)
         without_memory = decide(_context(accepted, decided_at), [])
         instrument = Instrument(mint=mint, symbol=str(accepted["symbol"]), venue="jupiter")
         without_case = _case(
-            arm="without",
+            arm="no_memory",
             instrument=instrument,
             facts=facts,
             seen_at=decided_at,
             action="buy" if without_memory.action == "accept" else "skip",
             recalled=None,
-            reasoning="checklist with an empty memory list",
+            reasoning=f"arm=no_memory; empty memory list; {price_note}",
         )
         with_case = _case(
-            arm="with",
+            arm="prior",
             instrument=instrument,
             facts=facts,
             seen_at=decided_at,
@@ -288,7 +300,10 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
                 retrieved=recalled_raw.retrieved,
                 max_known_at=recalled_raw.max_known_at,
             ),
-            reasoning="same checklist; recall returned no current rule",
+            reasoning=(
+                f"arm=prior; recall returned {len(recalled_raw.rules)} rule(s), "
+                f"{len(memories)} passed to decide as skills, hint {recalled_raw.decision_hint}; {price_note}"
+            ),
         )
         store.record_case(without_case)
         store.record_case(with_case)
@@ -306,15 +321,18 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
     return {
         "without_case_id": without_case.id,
         "with_case_id": with_case.id,
+        "arms": {"without_memory": "no_memory", "with_memory": "prior"},
         "without_action": without_case.action,
         "with_action": with_case.action,
         "without_decision": without_memory.action,
         "with_decision": with_memory.action,
         "recall_hint": recalled_raw.decision_hint,
         "recall_rules": len(recalled_raw.rules),
+        "decide_memories": len(memories),
         "price_usd": facts.get("price_usd"),
         "sol_price_usd": facts.get("sol_price_usd"),
-        "price_usd_source": "jupiter /swap/v2/order outUsdValue / outAmount" if "price_usd" in facts else "absent",
+        "warnings": warnings,
+        "price_usd_source": "fill_price from executed swap amounts" if "price_usd" in facts else "absent",
         "sol_price_usd_source": "jupiter /price/v3" if "sol_price_usd" in facts else "absent",
         "fill_price": execution["fill_price"],
         "execution": execution,
@@ -366,6 +384,62 @@ def demonstrate_horizons(client: Http, pool: str, now: datetime) -> dict[str, An
     }
 
 
+_CLAUSE_OPS = {"==": "eq", "!=": "ne", "<": "lt", "<=": "lte", ">": "gt", ">=": "gte"}
+
+
+def _memories(visible: Any, recalled: Any, warnings: list[str]) -> list[Skill]:
+    """The skills decide sees in the prior arm: exactly the rules recall returned, nothing invented."""
+
+    recalled_ids = {rule.get("id") for rule in recalled.rules}
+    skills: list[Skill] = []
+    seen: set[str] = set()
+    for version in visible.rule_versions:
+        if version.id not in recalled_ids or version.rule_id in seen:
+            continue
+        skill = _skill(version, warnings)
+        if skill is None:
+            continue
+        seen.add(version.rule_id)
+        skills.append(skill)
+    skills.sort(key=lambda skill: skill.id)
+    return skills
+
+
+def _skill(version: RuleVersion, warnings: list[str]) -> Skill | None:
+    clauses = _clauses(version.condition)
+    if clauses is None:
+        warnings.append(f"rule {version.id} condition is not a flat conjunction; decide could not apply it")
+        return None
+    return Skill(
+        id=version.rule_id,
+        version=version.version,
+        valid_from=version.valid_from,
+        action="decline" if version.effect.type == "skip" else "accept",
+        applies_when=clauses,
+    )
+
+
+def _clauses(condition: Any) -> list[Clause] | None:
+    if not isinstance(condition, dict):
+        return None
+    if "all" in condition:
+        parts = condition["all"]
+        if not isinstance(parts, list) or not parts:
+            return None
+        clauses: list[Clause] = []
+        for part in parts:
+            got = _clauses(part)
+            if got is None:
+                return None
+            clauses.extend(got)
+        return clauses
+    field = condition.get("fact")
+    op = _CLAUSE_OPS.get(condition.get("op"))
+    if not isinstance(field, str) or not field or op is None:
+        return None
+    return [Clause(field=field, op=op, value=condition.get("value"))]
+
+
 def _case(
     *,
     arm: str,
@@ -384,7 +458,7 @@ def _case(
         action=action,
         instrument=instrument,
         decided_at=seen_at,
-        snapshot=Snapshot(seen_at=seen_at, facts=facts),
+        snapshot=Snapshot(seen_at=seen_at, facts=dict(facts, arm=arm)),
         reasoning=reasoning,
         recalled=recalled,
         recorded_at=seen_at,

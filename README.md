@@ -320,7 +320,7 @@ Does memory actually help? Prior answers that with a **walk-forward eval** over 
 The report lists every decision where the arms disagree, with the real outcome beside it. It doesn't name a winner for you.
 
 <!-- replay-set:start -->
-Prior replay set, 542 cases, Sep to Nov 2026. 542 of them settled, read as of 2026-12-04T12:57:01.621399Z.
+Prior replay set, 542 cases, Sep to Nov 2026. 542 of them settled, read as of 2026-12-04T13:11:21.346415Z.
 
 | Agent | Arm | Cases | Skips | Mean excess when proceed (%) |
 |---|---|---|---|---|
@@ -337,8 +337,8 @@ Prior replay set, 542 cases, Sep to Nov 2026. 542 of them settled, read as of 20
 
 | Agent | Metric | `prior - no_memory` | Dropped pairs | 95% CI |
 |---|---|---|---|---|
-| `ag_replay_prediction` | paired mean weighted excess, % per case, unpriced pairs dropped | 0 | 0 | [0, 0] |
-| `ag_replay_spot` | paired mean weighted excess, % per case, unpriced pairs dropped | -0.151648 | 0 | [-0.820938, 0.529609] |
+| `ag_replay_prediction` | paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped | 0 | 0 | [0, 0] |
+| `ag_replay_spot` | paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped | -0.151648 | 0 | [-0.820938, 0.529609] |
 
 Replay audit over the full set: 542 cases, 0 lookahead violations, passed true. Leak sweep: 544 cutoffs, 0 violations, passed true.
 
@@ -486,5 +486,6 @@ Your agent keeps trading. `record` spills to disk and retries, and `recall` retu
 </p>
 
 <p align="center"><sub>prior · the past is known, the future is open</sub></p>
+
 
 

@@ -204,7 +204,7 @@ def _deltas(
             "mean_excess_pct": observed,
             "ci_low": low,
             "ci_high": high,
-            "unpriced_pair_count": len(cases) - len(pairs),
+            "dropped_pair_count": len(cases) - len(pairs),
         }
     }
 

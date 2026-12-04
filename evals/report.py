@@ -24,7 +24,7 @@ from scripts.demo.audit import audit, leak
 from scripts.demo.report import ATTRIBUTION, DELTA_METRIC as METRIC
 
 PAIRED = f"{TREATMENT} - {BASELINE}"
-PAIRED_LABEL = "paired mean weighted excess, % per case, unpriced pairs dropped"
+PAIRED_LABEL = "paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped"
 START = "<!-- replay-set:start -->"
 END = "<!-- replay-set:end -->"
 REPORT_MARKERS = (START, END)
@@ -51,7 +51,7 @@ class DeltaReads:
     ci_low: float | None
     ci_high: float | None
     reason: str
-    unpriced_pair_count: int | None
+    dropped_pair_count: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +131,7 @@ class Report:
                         "ci_low": agent.delta.ci_low,
                         "ci_high": agent.delta.ci_high,
                         "reason": agent.delta.reason,
-                        "unpriced_pair_count": agent.delta.unpriced_pair_count,
+                        "dropped_pair_count": agent.delta.dropped_pair_count,
                     },
                     "changes": [
                         {
@@ -197,7 +197,7 @@ def read(path: str | Path) -> Report:
                     ci_low=_float(agent["delta"].get("ci_low")),
                     ci_high=_float(agent["delta"].get("ci_high")),
                     reason=str(agent["delta"]["reason"]),
-                    unpriced_pair_count=_int(agent["delta"].get("unpriced_pair_count")),
+                    dropped_pair_count=_int(agent["delta"].get("dropped_pair_count")),
                 ),
                 changes=tuple(
                     Change(
@@ -333,7 +333,7 @@ def _delta(summary: EvalSummary) -> DeltaReads:
         ci_low=_float(paired.get("ci_low")),
         ci_high=_float(paired.get("ci_high")),
         reason=NO_DELTA if delta is None else HAS_DELTA,
-        unpriced_pair_count=_int(paired.get("unpriced_pair_count")),
+        dropped_pair_count=_int(paired.get("dropped_pair_count")),
     )
 
 
@@ -361,7 +361,7 @@ def table(report: Report) -> str:
     for agent in report.agents:
         lines.append(
             f"| `{agent.agent_id}` | {agent.delta.metric} | {_number(agent.delta.delta)}"
-            f" | {_number(agent.delta.unpriced_pair_count)}"
+            f" | {_number(agent.delta.dropped_pair_count)}"
             f" | {_interval(agent.delta.ci_low, agent.delta.ci_high)} |"
         )
     lines.extend(

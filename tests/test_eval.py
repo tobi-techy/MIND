@@ -175,7 +175,7 @@ class WalkForwardFixtureTests(unittest.TestCase):
         self.assertEqual(first.holdout, second.holdout)
         self.assertEqual(first.disagreements, second.disagreements)
         delta = first.deltas[f"{TREATMENT} - {BASELINE}"]
-        self.assertEqual(set(delta), {"mean_excess_pct", "ci_low", "ci_high", "unpriced_pair_count"})
+        self.assertEqual(set(delta), {"mean_excess_pct", "ci_low", "ci_high", "dropped_pair_count"})
         self.assertLessEqual(delta["ci_low"], delta["mean_excess_pct"])
         self.assertLessEqual(delta["mean_excess_pct"], delta["ci_high"])
 
@@ -463,13 +463,13 @@ class TakenPositionTests(unittest.TestCase):
         self.assertEqual(delta["mean_excess_pct"], 0.0)
         self.assertEqual(delta["ci_low"], 0.0)
         self.assertEqual(delta["ci_high"], 0.0)
-        self.assertEqual(delta["unpriced_pair_count"], 4)
+        self.assertEqual(delta["dropped_pair_count"], 4)
 
     def test_the_delta_in_the_eval_carries_the_pair_count_it_dropped(self) -> None:
         delta = walk_forward(self._store(tick_pairs()), now=AS_OF, agent_id=AGENT, seed=0).deltas[
             f"{TREATMENT} - {BASELINE}"
         ]
-        self.assertEqual(delta["unpriced_pair_count"], 4)
+        self.assertEqual(delta["dropped_pair_count"], 4)
         self.assertEqual(delta["mean_excess_pct"], 0.0)
 
     def test_a_pair_drops_when_either_arm_cannot_price_it_and_the_count_says_how_many(self) -> None:
@@ -499,7 +499,7 @@ class TakenPositionTests(unittest.TestCase):
         }
         cases = (win, loss, recorded_skip, unpriced_take)
         delta = _deltas(cases, decisions, seed=0)[f"{TREATMENT} - {BASELINE}"]
-        self.assertEqual(delta["unpriced_pair_count"], 2)
+        self.assertEqual(delta["dropped_pair_count"], 2)
         self.assertAlmostEqual(delta["mean_excess_pct"], 2.5)
         self.assertLessEqual(delta["ci_low"], delta["mean_excess_pct"])
         self.assertLessEqual(delta["mean_excess_pct"], delta["ci_high"])

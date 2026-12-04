@@ -40,9 +40,9 @@
     "ci_high": 0.0,
     "ci_low": 0.0,
     "delta": 0.0,
-    "metric": "paired mean weighted excess, % per case, unpriced pairs dropped",
-    "reason": "paired per case over the pairs both arms took, 1000 block bootstrap resamples by decision day, 95%",
-    "unpriced_pair_count": 0
+    "dropped_pair_count": 0,
+    "metric": "paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped",
+    "reason": "paired per case over the pairs both arms took, 1000 block bootstrap resamples by decision day, 95%"
    },
    "settled": 36
   },
@@ -2445,14 +2445,14 @@
     "ci_high": 0.5296087366334694,
     "ci_low": -0.8209383841866493,
     "delta": -0.15164840599389134,
-    "metric": "paired mean weighted excess, % per case, unpriced pairs dropped",
-    "reason": "paired per case over the pairs both arms took, 1000 block bootstrap resamples by decision day, 95%",
-    "unpriced_pair_count": 0
+    "dropped_pair_count": 0,
+    "metric": "paired mean weighted excess, % per case both arms took, pairs either arm could not price dropped",
+    "reason": "paired per case over the pairs both arms took, 1000 block bootstrap resamples by decision day, 95%"
    },
    "settled": 506
   }
  ],
- "as_of": "2026-12-04T12:57:01.621399Z",
+ "as_of": "2026-12-04T13:11:21.346415Z",
  "attribution": "Data by Coingecko API",
  "audit": {
   "cases_audited": 542,

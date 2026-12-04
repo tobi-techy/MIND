@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -64,20 +64,8 @@ test("client against the FastAPI app", async () => {
     assert.equal(recalled.decision_hint === "skip" || recalled.decision_hint === "proceed", true);
     assert.equal(Array.isArray(recalled.similar_cases), true);
     assert.equal(recalled.similar_cases.length, 0);
-    await mkdir(join(SDK, "test/fixtures"), { recursive: true });
-    await writeFile(
-      FIXTURE,
-      JSON.stringify(
-        {
-          _fixture:
-            "FIXTURE recorded from the FastAPI app in this repo. Not a live response. Synthetic case, no market price.",
-          recorded_at: "2026-12-04",
-          response: recalled,
-        },
-        null,
-        2,
-      ) + "\n",
-    );
+    const fixture = JSON.parse(await readFile(FIXTURE, "utf8")) as { response: Record<string, unknown> };
+    assert.deepEqual(Object.keys(recalled).sort(), Object.keys(fixture.response).sort());
 
     const page = await prior.cases.list({ asOf: AS_OF });
     assert.equal(typeof page.trace_id, "string");

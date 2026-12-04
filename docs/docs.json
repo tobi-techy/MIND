@@ -92,17 +92,6 @@
             ]
           },
           {
-            "group": "Build",
-            "pages": [
-              "build/record",
-              "build/recall",
-              "build/rules",
-              "build/subjects",
-              "build/venues",
-              "build/going-live"
-            ]
-          },
-          {
             "group": "Reference",
             "pages": [
               "reference/sdk",
@@ -176,7 +165,7 @@
     }
   },
   "banner": {
-    "content": "Prior is in preview. Local mode works today; the hosted API and console are in preview. [See what is built](/status).",
+    "content": "Prior is in preview. Local mode works today; the hosted API and the console UI are not built yet. [See what is built](/status).",
     "dismissible": true
   }
 }

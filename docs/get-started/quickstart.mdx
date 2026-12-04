@@ -16,28 +16,21 @@ By the end of this page you will:
 One agent ID for everything. One file on disk. About five minutes.
 
 <Note>
-Local mode works today and needs no server or key. The hosted API (`Prior(api_key=...)`) is in preview. Every snippet on this page uses local mode and was run against `main`.
+Local mode works today and needs no server or key. The `Prior(api_key=...)` client talks to an API server you run yourself. Every snippet on this page uses local mode and was run against `main`.
 </Note>
 
 ## Install the SDK
 
-Prior needs Python 3.11 or newer.
+Prior needs Python 3.11 or newer. The package is not on PyPI or npm yet, so install it from the repository:
 
-<CodeGroup>
-```bash pip
-pip install prior-sdk
+```bash
+git clone https://github.com/tobi-techy/prior
+cd prior
+python -m venv .venv && source .venv/bin/activate
+pip install -e .
 ```
 
-```bash uv
-uv pip install prior-sdk
-```
-
-```bash Poetry
-poetry add prior-sdk
-```
-</CodeGroup>
-
-Both halves are on their registries: `pip install prior-sdk` for the library, `npm install prior-sdk` for the TypeScript client.
+That puts `prior` and the `prior-mcp` server on your path. `pip install prior-sdk` and `npm install prior-sdk` become the install once the release is published from a tag, which `RELEASING.md` in the repository covers. Until then both registries answer `404` for `prior-sdk`.
 
 ## Open a client
 
@@ -50,14 +43,38 @@ Both halves are on their registries: `pip install prior-sdk` for the library, `n
     ```
     Everything lives in one SQLite file. `strict=True` raises errors while you develop. Leave it off in production so Prior never blocks your trading loop.
   </Tab>
-  <Tab title="API key (preview)">
+  <Tab title="API key (your own server)">
+    Start the API from the same package and point the client at it:
+    ```bash
+    python -m prior.api --db ./prior.db --host 127.0.0.1 --port 8000
+    ```
+    ```python
+    import os
+    from datetime import datetime, timezone
+    from prior.store.sqlite import Store
+
+    store = Store("./prior.db")
+    key, token = store.issue_key(
+        name="admin",
+        env="test",
+        scopes=("admin",),
+        agent_id="launch-scout",
+        synthetic=True,
+        now=datetime.now(timezone.utc),
+    )
+    print(token)
+    ```
     ```python
     import os
     from prior.sdk import Prior
 
-    prior = Prior(api_key=os.environ["PRIOR_API_KEY"], agent_id="launch-scout")
+    prior = Prior(
+        api_key=os.environ["PRIOR_API_KEY"],
+        base_url="http://127.0.0.1:8000/v1",
+        agent_id="launch-scout",
+    )
     ```
-    Keys look like `pr_test_...` or `pr_live_...`. Create one in the console under **API keys**. Same calls, same results.
+    Keys look like `pr_test_...` or `pr_live_...` and carry `read`, `recall`, `record` or `admin` scopes. The store returns a token once, at issue time: keep it. `base_url` defaults to `https://api.prior.dev/v1`, a host that does not resolve yet, so pass your own. There is no hosted API and no console screen for keys; `POST /keys` with an admin key issues narrower ones.
   </Tab>
 </Tabs>
 
@@ -325,8 +342,8 @@ violations        0
 ## Where next
 
 <CardGroup cols={3}>
-  <Card title="Record a decision" icon="pen-line" href="/build/record">Every field, and why skips matter.</Card>
-  <Card title="Recall" icon="search" href="/build/recall">Hints, rules, playbooks and degraded mode.</Card>
+  <Card title="SDK reference" icon="pen-line" href="/reference/sdk">Every call, option and return type.</Card>
+  <Card title="The API" icon="search" href="/reference/api">The same store over HTTP, with keys and scopes.</Card>
   <Card title="Two clocks and as-of" icon="clock" href="/concepts/as-of">Why the replay passed.</Card>
   <Card title="Check-backs" icon="timer" href="/concepts/check-backs">How trades settle on their own.</Card>
   <Card title="How rules are learned" icon="git-branch" href="/concepts/learning">From losses to approved rules.</Card>

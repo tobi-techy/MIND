@@ -2,12 +2,7 @@
 title: "Evals"
 description: "A walk-forward eval runs the same decision function with no memory, with Prior, and with shuffled memory, so you can see whether memory actually helps."
 icon: "flask-conical"
-tag: "In review"
 ---
-
-<Warning>
-The walk-forward eval is in review (PR #10).
-</Warning>
 
 **In short:** an eval answers "does memory help?" with your own past cases, without peeking at the future.
 
@@ -17,9 +12,11 @@ One decision function. The arms differ only in what memory they can see.
 
 | Arm | Sees |
 |---|---|
-| `no_memory` | Nothing. A fixed checklist only: mint and freeze authority, thin liquidity, token age |
-| `prior` | Rule versions and settled outcomes known before each decision |
-| `shuffled` | The same amount of memory, scrambled. If this does as well as `prior`, memory isn't the reason |
+| `no_memory` | Nothing. The checklist alone: hard declines while mint or freeze authority is active, soft declines below $15,000 liquidity or under 48 hours old. No rules, no past cases |
+| `raw_notes` | Rules learned from settled cases, with no evidence floor and no similar past cases |
+| `rules_no_checkback` | Like `raw_notes`, but ignores outcomes that check-backs settled |
+| `prior` | Rules with at least eight settled cases behind them, plus the most similar past cases known before each decision |
+| `shuffled` | The same rules, but paired with a scrambled past case instead of the most similar ones. If this does as well as `prior`, memory isn't the reason |
 
 ## Walk-forward
 
@@ -28,3 +25,14 @@ The eval steps through a frozen list of cases in time order. At each case it onl
 ## Reading the report
 
 The report lists every decision where the arms disagree, with the real outcome beside it: scams avoided, runners missed, and PnL against the benchmark. It doesn't pick a winner for you.
+
+## Run it
+
+```bash
+python -m prior.cli eval run cases.json --db ./prior.db --agent ag_demo --seed 0
+python -m prior.cli eval show --db ./prior.db --agent ag_demo
+```
+
+`eval run` takes a JSON list of case payloads (or an object with `cases`) and runs all five arms, then saves the report in the `--db` store. `--arms` limits which arms it prints. `--seed` seeds the bootstrap resampling and `--as-of` sets the cutoff. `eval show` reads the latest report and exits `1` when there is none.
+
+`--gate` turns the report into a pass or fail for CI. It exits `1` unless all three hold: the paired `prior - no_memory` delta has a mean above zero, its lower bound at 95% stays above zero across 1,000 bootstrap resamples, and `prior`'s total excess on the last 20% holdout beats the baseline's. A delta that is positive on the average but not on the holdout does not pass.

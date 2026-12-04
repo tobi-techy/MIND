@@ -1,13 +1,19 @@
 """Spec 5.2 gate statistics. The numbers a proposal has to clear, never a write.
 
-`consolidate` learns from `train`, keeps the newest quarter of the settled
-history out of learning, and writes only what `Gate.accepted()` passes: a
-cluster-weighted sample of at least `MIN_EFFECTIVE` independent situations
-whose confidence interval stays off zero, a holdout whose edge agrees in sign,
-a text that states the condition the JSON implements, and a Benjamini-Hochberg
-q across every discovery candidate the run tried. The correction can only make
-the gate stricter: a candidate that passed alone can fail once it is in a
-family.
+`consolidate` learns from `train`, keeps a fixed quarter of the settled history,
+drawn by case id, out of learning, and writes only what `Gate.accepted()`
+passes: a cluster-weighted sample of at least `MIN_EFFECTIVE` independent
+situations whose confidence interval stays off zero, a holdout whose edge
+agrees in sign, a text that states the condition the JSON implements, and a
+Benjamini-Hochberg q across every discovery candidate the run tried. The
+correction can only make the gate stricter: a candidate that passed alone can
+fail once it is in a family.
+
+Membership is drawn by id rather than by knowledge time, which spec 5.2 step 0
+words as the newest quarter. A split that one arriving case cannot move and a
+split that is always the newest quarter cannot both hold without a boundary the
+store keeps, and MIM-113 asked for the stable one: the same settled cases give
+the same `train` and `holdout` on every tick.
 
 Every rejection is recorded with the reason it happened, so a run that proposes
 nothing says which gate held it back.
@@ -247,7 +253,9 @@ def fired_by(rule: RuleVersion, cases: Iterable[Case]) -> tuple[Case, ...]:
 class Gate:
     """Every candidate one consolidation run tried, validated together.
 
-    `train` and `holdout` are the knowledge-time split of the same cases, and a
+    `train` and `holdout` are the same cases split by a stable hash of each id,
+    so a settled set partitions identically on every tick and a case that
+    settles later joins a side without moving any case already there. A
     candidate clears the holdout only when the split could make one. The
     Benjamini-Hochberg family is the discovery candidates alone: a loosening is
     judged by its own missed-versus-saved rule (spec 5.2 step 5), so correcting
@@ -497,7 +505,7 @@ def _band(value: Any) -> Any:
 
 
 def _knowledge(case: Case) -> datetime:
-    """When the outcome became knowable; the split and the holdout read this."""
+    """When the outcome became knowable; the split orders the cases by it."""
 
     outcome = case.outcome
     known = getattr(outcome, "known_at", None)

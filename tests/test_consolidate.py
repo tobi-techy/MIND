@@ -17,6 +17,7 @@ from prior.core.models import (
     RuleEffect,
     RuleVersion,
 )
+from prior.services.benchmark import prediction_benchmark_return
 from prior.services.consolidate import (
     FDR_Q,
     MIN_EVIDENCE,
@@ -58,12 +59,14 @@ def _outcome(
     *,
     label: str = "loss",
     excess: float | None = -12.0,
+    decision: float | None = None,
     status: str = "settled",
     known_day: int | None = None,
     no_attribution: bool = False,
 ) -> Outcome:
     settled_at = WHEN + timedelta(days=day, hours=2)
     known_day = day if known_day is None else known_day
+    decision_return = None if excess is None else (excess - 1 if decision is None else decision)
     return Outcome(
         case_id=case_id,
         version=1,
@@ -77,6 +80,7 @@ def _outcome(
             benchmark="SOL",
             benchmark_return_pct=-1,
             excess_return_pct=excess,
+            decision_return_pct=decision_return,
             decision_quality=None if excess is None else excess / 100,
         ),
         synthetic=True,
@@ -207,6 +211,55 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(len(result.considered), MIN_EVIDENCE)
         self.assertEqual(result.proposed, ())
+
+    def test_skipped_runner_misses_never_carry_the_rule_over_the_gate(self) -> None:
+        losses = _losses(MIN_EVIDENCE)
+        winners = [
+            (
+                _case(f"case_small_win_{index}", 100 + index),
+                _outcome(f"case_small_win_{index}", 100 + index, label="win", excess=5.0),
+            )
+            for index in range(30)
+        ]
+        benchmark = prediction_benchmark_return(0.7, "yes")
+        skipped = [
+            (
+                _case(
+                    f"case_runner_missed_{index}",
+                    200 + index,
+                    action="skip",
+                    facts={"implied_probability": 0.7, FACT: 70, "price_usd": 1},
+                ),
+                _outcome(
+                    f"case_runner_missed_{index}",
+                    200 + index,
+                    label="resolved_yes",
+                    excess=-benchmark,
+                    decision=benchmark,
+                ),
+            )
+            for index in range(40)
+        ]
+
+        run_at = LATER + timedelta(days=400)
+        plain = self._store()
+        _record(plain, losses + winners)
+        without_skips = consolidate(plain, now=run_at, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+
+        skipped_book = self._store()
+        _record(skipped_book, losses + winners + skipped)
+        with_skips = consolidate(skipped_book, now=run_at, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+
+        self.assertEqual(len(with_skips.considered), len(losses) + len(winners) + len(skipped))
+        self.assertEqual(without_skips.candidates_tried, 1)
+        self.assertEqual(without_skips.proposed, ())
+        self.assertEqual(with_skips.proposed, ())
+        self.assertEqual(
+            [(screen.rejected, screen.stats, screen.holdout, screen.p_value) for screen in with_skips.screened],
+            [(screen.rejected, screen.stats, screen.holdout, screen.p_value) for screen in without_skips.screened],
+        )
+        self.assertIn("fdr", with_skips.screened[0].rejected)
+        self.assertEqual(len(with_skips.screened[0].evidence), MIN_EVIDENCE)
 
     def test_nothing_is_promoted_and_the_current_rule_stays_current(self) -> None:
         store = self._store()

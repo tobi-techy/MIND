@@ -80,16 +80,24 @@ def consolidate(
     )
     proposed: list[RuleVersion] = []
     gate = Gate(considered, now=clock)
-    under = [
-        case
-        for case in gate.train
-        if case.action != "skip" and _excess(case) is not None and _excess(case) < 0
-    ]
+    under = [case for case in gate.train if _lost_money(case)]
     condition = _condition_from(under, considered)
     if condition is not None and len(under) >= min_evidence and promotable(condition, clock):
         under_ids = {case.id for case in under}
         evidence = tuple(case for case in considered if case.id in under_ids)
-        gate.consider(condition, text=writer(condition, evidence), evidence=evidence, handle="R-evidence")
+        fired = tuple(
+            case
+            for case in considered
+            if case.action != "skip" and matches(condition, case.snapshot.facts, case.decided_at)
+        )
+        gate.consider(
+            condition,
+            text=writer(condition, evidence),
+            evidence=evidence,
+            handle="R-evidence",
+            fired=fired,
+            undoings=sum(1 for case in fired if _lost_money(case)),
+        )
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
             continue
@@ -255,6 +263,26 @@ def _excess(case: Case) -> float | None:
     if attribution is None:
         return None
     return attribution.excess_return_pct
+
+
+def _lost_money(case: Case) -> bool:
+    """True when the decision a settled case recorded lost money.
+
+    Evidence is the realized return, not the excess. A favourite bet is priced
+    at the benchmark's own price, so its excess is zero by construction, win or
+    lose, and an excess filter hides every prediction case from proposal. The
+    gate still screens each candidate on its excess, so admitting a case here
+    can only add a hypothesis, never promote one. A skip is not a decision that
+    lost: it takes no position, and its decision return is a counterfactual.
+    """
+
+    if case.action == "skip":
+        return False
+    attribution = getattr(case.outcome, "attribution", None)
+    if attribution is None:
+        return False
+    realized = attribution.decision_return_pct
+    return realized is not None and realized < 0
 
 
 def _number(value: Any) -> float | None:

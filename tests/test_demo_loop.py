@@ -21,6 +21,7 @@ from prior.store.sqlite import Store
 from scripts.demo.loop import (
     BASELINE_ARM,
     PRIOR_ARM,
+    LocalPrior,
     SpotMemecoin,
     case_id,
     tick,
@@ -159,7 +160,7 @@ class DemoLoopTests(unittest.TestCase):
         self.addCleanup(self.store.close)
 
     def tick(self, jupiter: FakeJupiter, *, now: datetime = T0, spot: Any = None, hint: str = "proceed") -> Any:
-        return tick(self.store, jupiter, now=now, spot=spot, recall_at=recall_with(hint))
+        return tick(self.store, jupiter, now=now, spot=spot, prior=LocalPrior(self.store, recall_at=recall_with(hint)))
 
     def cases_for(self, agent_id: str) -> list[Any]:
         as_of = datetime(2027, 1, 1, tzinfo=timezone.utc)
@@ -271,7 +272,14 @@ class DemoLoopTests(unittest.TestCase):
         source = FakeSpotSource(price=0.0002)
         spot = memecoin(source)
 
-        result = tick(self.store, FakeJupiter(), now=T0, sol=FakeSol(), spot=spot, recall_at=recall_with())
+        result = tick(
+            self.store,
+            FakeJupiter(),
+            now=T0,
+            sol=FakeSol(),
+            spot=spot,
+            prior=LocalPrior(self.store, recall_at=recall_with()),
+        )
 
         self.assertEqual(result.spot_status, "recorded")
         self.assertEqual(len(result.spot_cases), 2)

@@ -61,11 +61,47 @@ accepted; each rule's evidence is the case ids the gate screened, so a reader ca
 replay it. A screen writes nothing, `--write` records the gate's returns into the
 target, and a proposal whose evidence cites a case the gate did not screen is
 refused and writes nothing. A store the step cannot read or a gate that raises is
-reported as an `error` line and exits 1, never as an empty screen that passed. On this store it screens the prediction arm's 8
-settled cases and proposes none, because `attribute()` computes excess on the same
-position at the same price, so a lost bet returns the benchmark return on both
-sides and the gate never sees a loss (MIM-109). A zero proposal is that, not the
-step failing.
+reported as an `error` line and exits 1, never as an empty screen that passed. On
+this store it screens the prediction arm's 8 settled cases and proposes none,
+because `attribute()` computes excess on the same position at the same price, so
+a lost bet returns the benchmark return on both sides and the gate never sees a
+loss (MIM-109). A zero proposal is that, not the step failing.
+
+## The Prior arm's transport
+
+`--transport` picks how the Prior arm's recall and record reach Prior. The
+`no_memory` baseline stays in-process either way: it is the same decision function
+with an empty memory set, not a second service.
+
+- `in-process` (default) calls `prior.recall` and `record_case` in the tick's own
+  process, so the Prior case carries the arm label and a `case_with_<hash>` id.
+- `mcp` calls the hosted endpoint at `POST /mcp` with one `pr_` key per agent:
+  `prior_recall` for the hint, `prior_check` to record the decision with that
+  recall attached. The URL comes from `PRIOR_MCP_URL` or `--mcp-url`, the keys
+  from `PRIOR_MCP_KEY_AG_PREDICTION` and `PRIOR_MCP_KEY_AG_MEMECOIN`.
+
+```bash
+PRIOR_MCP_URL=https://prior.example/mcp \
+PRIOR_MCP_KEY_AG_PREDICTION=pr_live_... \
+PRIOR_MCP_KEY_AG_MEMECOIN=pr_live_... \
+  python -m scripts.demo.loop --transport mcp --json
+```
+
+The key names the agent, so there is no `agent_id` in the request body: the
+endpoint injects the key's agent and refuses a call the key's scopes do not cover
+(`prior_recall` needs `recall`, `prior_check` needs `recall` and `record`). Keys
+are read from the environment only and never printed.
+
+The endpoint writes its own Case. It carries the recall lineage and its own trace
+but a generated `case_<uuid>` id and `arm: None`, because the arm is the demo's
+label and the endpoint does not know it; the baseline keeps
+`case_without_<hash>` and `arm: "no_memory"`. The pair still skips as a pair: a
+second tick finds one of the two ids and writes neither.
+
+A refused call is a tick `error` line with the endpoint's own error type, and no
+case is written for that subject. A key missing for an agent reports
+`invalid_request` naming the variable to set. Neither falls back to a local write
+nor invents a decision.
 
 ## The spot arm's price source
 

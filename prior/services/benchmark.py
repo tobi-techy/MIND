@@ -106,8 +106,19 @@ def _decision_return(
 
 def _execution_cost(case: Case) -> float | None:
     execution = case.execution
-    if execution is None or execution.quote_price is None or execution.fill_price is None:
+    if execution is None:
         return None
-    if execution.quote_price == 0:
-        return None
-    return (execution.fill_price - execution.quote_price) / execution.quote_price * 100.0
+    slippage_pct: float | None = None
+    if execution.quote_price is not None and execution.fill_price is not None and execution.quote_price != 0:
+        slippage_pct = (execution.fill_price - execution.quote_price) / execution.quote_price * 100.0
+    fees_pct: float | None = None
+    if execution.fees_usd is not None:
+        notional = case.size.quote_amount if case.size is not None else None
+        if notional is None or notional <= 0:
+            return None
+        fees_pct = execution.fees_usd / notional * 100.0
+    if slippage_pct is None:
+        return fees_pct
+    if fees_pct is None:
+        return slippage_pct
+    return slippage_pct + fees_pct

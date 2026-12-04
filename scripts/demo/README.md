@@ -54,6 +54,18 @@ and both arms decide identically, so the delta reads `0`, not a win. A live stor
 with settled pairs and no rule versions is the harness working and the memory
 still empty.
 
+`scripts/demo/distill.py` is the step that fills it, and only the gate fills it.
+It runs `prior.services.consolidate.consolidate` over the store's own settled
+cases at a cutoff, always on a copy, and keeps only what the gate returns as
+accepted; each rule's evidence is the case ids the gate screened, so a reader can
+replay it. A screen writes nothing, `--write` records the gate's returns into the
+target, and a proposal whose evidence cites a case the gate did not screen is
+refused and writes nothing. On this store it screens the prediction arm's 8
+settled cases and proposes none, because `attribute()` computes excess on the same
+position at the same price, so a lost bet returns the benchmark return on both
+sides and the gate never sees a loss (MIM-109). A zero proposal is that, not the
+step failing.
+
 ## The spot arm's price source
 
 The memecoin spot arm prices its token through CoinGecko onchain by mint, which

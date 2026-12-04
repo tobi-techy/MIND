@@ -137,6 +137,8 @@ def render(
     lines.append(
         f"audit\tcases\t{len(audit.cases_audited)}\tviolations\t{len(audit.violations)}"
         f"\tpassed\t{_flag(audit.passed)}"
+        f"\taudited_this_tick\t{audit.audited_this_run}"
+        f"\tlast_full_pass\t{_stamp(audit)}"
     )
     lines.extend(f"violation\t{item}" for item in audit.violations)
     lines.append(
@@ -182,6 +184,8 @@ def as_dict(numbers: Numbers, audit: ReplayAudit, leak: LeakAudit, dataset: str)
             "cases_audited": list(audit.cases_audited),
             "violations": list(audit.violations),
             "passed": audit.passed,
+            "audited_this_run": audit.audited_this_run,
+            "last_full_pass": audit.last_full_pass,
         },
         "leak": {
             "passed": leak.passed,
@@ -277,3 +281,11 @@ def _interval(ci: tuple[float, float] | None) -> str:
 
 def _flag(value: bool) -> str:
     return "true" if value else "false"
+
+
+def _stamp(audit: ReplayAudit) -> str:
+    """When a full pass last covered this set, naming the run itself if it was one."""
+    for candidate in (audit.last_full_pass, audit.finished_at):
+        if candidate:
+            return format_utc(as_utc(datetime.fromisoformat(candidate)))
+    return "never"

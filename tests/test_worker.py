@@ -120,7 +120,11 @@ class WorkerTests(unittest.TestCase):
         The book has to carry a signal a priced search can earn. An all-loss book
         cannot: every condition its losers share fires every considered case, so
         the consolidator refuses it as the blanket skip it is and registers no
-        candidate at all, whatever the book's size.
+        candidate at all, whatever the book's size. The family is not a grid:
+        it holds one candidate per numeric fact the losers share, deduped by
+        the set it fires on. An all-loss book therefore pays for zero
+        hypotheses beyond the blanket, so thirty-six prediction cases cannot
+        clear a floor six hypotheses would.
         """
 
         _record(self.store, _contested())

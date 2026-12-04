@@ -107,7 +107,7 @@ def consolidate(
         loosened = _too_cautious(rule, considered, clock)
         if loosened is None or not promotable(loosened, clock):
             continue
-        fired_set = fired_by(rule, considered)
+        fired_set = tuple(case for case in fired_by(rule, considered) if case.action == "skip")
         evidence = tuple(case for case in fired_set if _label(case) == "runner_missed")
         if not evidence:
             continue

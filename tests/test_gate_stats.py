@@ -370,6 +370,52 @@ class LooseningPopulationTest(unittest.TestCase):
         store.record_case(item)
         store.record_outcome(settled)
 
+    def _traded(self, store: Store, rule: RuleVersion, index: int, facts: dict) -> None:
+        case_id = f"case_traded_{rule.id}_{index}"
+        when = WHEN + timedelta(days=1 + index)
+        recalled = Recalled(
+            trace_id="tr_fixture",
+            cutoff=when,
+            retrieved=(RetrievedItem(type="rule", id=rule.id, known_at=WHEN, matched=True),),
+            max_known_at=WHEN,
+        )
+        item = case(case_id, when, facts=facts, action="buy", recalled=recalled)
+        settled = Outcome(
+            case_id=case_id,
+            version=1,
+            settled_at=when + timedelta(hours=2),
+            settled_by="manual",
+            label="dump_avoided",
+            known_at=when + timedelta(hours=2),
+            attribution=Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=-1,
+                excess_return_pct=40.0,
+                decision_return_pct=40.0,
+                decision_quality=0.4,
+            ),
+            synthetic=True,
+            inputs=(case_id,),
+            status="settled",
+        )
+        store.record_case(item)
+        store.record_outcome(settled)
+
+    def test_a_traded_case_the_rule_matched_stays_out_of_the_loosening_population(self) -> None:
+        store = self._store()
+        rule = self._too_cautious_rule(store, "rv_a", "top10_holders_pct", 40)
+        for index in range(5):
+            self._miss(store, rule, index, {"top10_holders_pct": 70, "price_usd": 1})
+        self._traded(store, rule, 0, {"top10_holders_pct": 70, "price_usd": 1})
+        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        loosened = {screen.handle: screen for screen in result.screened if screen.handle.endswith("-loose")}
+        screen = loosened["R-rv_a-loose"]
+        self.assertEqual(screen.stats.n, 5)
+        self.assertAlmostEqual(screen.p_value, 0.03125)
+        self.assertEqual(
+            {item.id for item in screen.evidence}, {f"case_miss_rv_a_{index}" for index in range(5)}
+        )
+
     def test_each_loosening_is_priced_on_its_own_rule_s_record(self) -> None:
         store = self._store()
         first = self._too_cautious_rule(store, "rv_a", "top10_holders_pct", 40)

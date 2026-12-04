@@ -244,7 +244,7 @@ It records a Case, recalls it, then sneaks in a rule from the future. The replay
 
 `kind` is `spot`, `prediction` or `perp`. `action` is one of `buy`, `sell`, `skip`, `bet_yes`, `bet_no`, `open_long`, `open_short` or `close`.
 
-A hosted client (`Prior(api_key=...)`) is in the SDK and will point at the `/v1` API once that lands.
+A hosted client (`Prior(api_key=...)`) is in the SDK and will point at the `/v1` API once that lands. The TypeScript client is `prior-sdk` in `sdk/`. It wraps this API and does not open a second store.
 
 ---
 

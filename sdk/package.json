@@ -1,0 +1,28 @@
+{
+  "name": "prior-sdk",
+  "version": "0.1.0",
+  "description": "Thin TypeScript client for the Prior API. Not a second store.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json --pretty false && node --test --test-concurrency=1 dist-test/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  },
+  "private": true
+}

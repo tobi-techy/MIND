@@ -1,0 +1,15 @@
+{
+  "_fixture": "FIXTURE recorded from the FastAPI app in this repo. Not a live response. Synthetic case, no market price.",
+  "recorded_at": "2026-12-04",
+  "response": {
+    "trace_id": "tr_680f21fccbd14379a1bfb93e66eb0ac7",
+    "as_of": "2026-11-15T12:00:01Z",
+    "decision_hint": "proceed",
+    "rules": [],
+    "playbooks": [],
+    "similar_cases": [],
+    "retrieved": [],
+    "max_known_at": null,
+    "degraded": false
+  }
+}

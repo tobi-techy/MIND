@@ -4,7 +4,7 @@ description: "What is merged, what is in review and what is next."
 icon: "list-todo"
 ---
 
-Prior is being built in the open for the Solana Perps and Prediction hackathon. Submissions close Tue 8 Dec 2026.
+Prior is being built in the open for the Solana Perps and Prediction hackathon. Submissions close Tue 15 Dec 2026, 23:59 UTC.
 
 | Piece | State |
 |---|---|
@@ -21,20 +21,23 @@ Prior is being built in the open for the Solana Perps and Prediction hackathon. 
 | Jupiter Predict adapter | Merged · #16 |
 | Learning gate and kill switch | Merged · #23 |
 | TypeScript client | Merged · #19 |
-| PyPI and npm packages, 0.1.0 | Merged · #20 |
+| Packaging and publish-from-a-tag | Merged · #20. Not on PyPI or npm yet |
 | Console | API merged · #22, UI wiring next |
-| MCP server | Merged · #18 |
+| MCP server | Merged · #18 (stdio) and #31 (HTTP) |
+| Replay benchmark, 542 cases | Merged · #45 |
 
 ## Changelog
 
-<Update label="4 Dec 2026" description="One package, MCP, adapters and 0.1.0">
+<Update label="4 Dec 2026" description="One package, MCP, adapters and packaging">
 - One package and one store: shared models, check-backs and settlement, the check-back runner, the walk-forward eval, the console client and a self-hosted FastAPI server (#14).
 - Jupiter and custom record adapters (#8) and the Jupiter Predict adapter (#16).
-- Consolidation proposes rule versions from settled cases (#12).
-- Learning gate: five eval arms and the automatic kill switch (#23).
-- `prior-mcp`, a local stdio MCP server with five tools (#18).
-- TypeScript client (#19) and the 0.1.0 release as `prior-sdk` on PyPI and npm (#20).
+- Consolidation proposes rule versions from settled cases (#12), and a discovery proposal is refused when its split leaves no holdout (#47).
+- Learning gate: five eval arms, a pair bootstrap and the automatic kill switch (#23, #29, #41, #42, #43).
+- `prior-mcp` with ten as-of tools over stdio (#18), and the same tools over streamable HTTP at `/mcp` (#31).
+- TypeScript client (#19), `prior-sdk` packaging and a publish-from-a-tag workflow (#20). Nothing is on PyPI or npm yet.
 - Console API routes (#22), an `Idempotency-Key` replay fix (#24) and a prediction `settled_at` fix (#27).
+- A check-back that cannot settle yet counts as `deferred`, apart from a failed read (#36).
+- The replay benchmark: a 542-case public history set, its report and its audit (#45).
 </Update>
 
 <Update label="3 Dec 2026" description="Store, SDK and CLI">

@@ -42,7 +42,17 @@ python -m prior.cli checkbacks run --db ./prior.db
 python -m prior.cli checkbacks watch --db ./prior.db --interval 60
 ```
 
-`run` does one pass. `watch` repeats every `--interval` seconds. Both print how many check-backs ran, settled, failed and were skipped. The command reads spot prices only, so perp and prediction check-backs are skipped.
+`run` does one pass. `watch` repeats every `--interval` seconds. Both print five counters: `ran`, `settled`, `deferred`, `failed` and `skipped`. The command reads spot prices only, so perp and prediction check-backs count as `skipped`.
+
+```text
+ran	12
+settled	9
+deferred	2
+failed	1
+skipped	0
+```
+
+The three settlement states mean different things. `deferred` is a check-back that is due but cannot settle yet — a prediction market that has not resolved. It records a reading whose error is `market is not resolved` and comes due again an hour later. `failed` is a read that broke, retried at 60s, 5m and 15m, and left alone once the third attempt fails; a horizon whose window has already closed also counts as failed, because a live price is not a historical candle. `skipped` is a check-back the run has no source for.
 
 ## Record one by hand
 

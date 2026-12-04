@@ -33,7 +33,7 @@ with Prior.local("./prior.db", agent_id="ag_demo") as prior:
 | `record_budget_ms` | `50` | Record returns after this even if the write is still going |
 | `spill_path` | next to the db | Where failed writes wait for retry |
 | `retry_interval_s` | `5.0` | How often spilled writes are retried. `None` turns it off |
-| `base_url` | `https://api.prior.dev/v1` | Hosted mode only |
+| `base_url` | `https://api.prior.dev/v1` | Remote mode only. That host does not resolve yet, so pass the URL of your own `python -m prior.api` server |
 
 ## Calls
 
@@ -50,7 +50,7 @@ with Prior.local("./prior.db", agent_id="ag_demo") as prior:
 
 `since` takes `7d`, `24h`, `30m` or an ISO-8601 time. `as_of` takes a `datetime`, an ISO-8601 string or a UTC date like `2026-12-01`.
 
-See [Record](/build/record) and [Recall](/build/recall) for worked examples.
+See the [quickstart](/get-started/quickstart) for worked record and recall examples.
 
 ## Store-level calls (local, admin)
 

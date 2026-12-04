@@ -266,6 +266,16 @@ class EvalSummary(PriorModel):
     synthetic: bool
 
 
+class Heartbeat(PriorModel):
+    """What the worker last measured. A field it did not measure is null, never a guess."""
+
+    last_checkback_at: UtcDateTime | None = None
+    last_distill_at: UtcDateTime | None = None
+    due: int | None = None
+    deferred: int | None = None
+    failed: int | None = None
+
+
 class MemoryItem(PriorModel):
     id: str = Field(min_length=1)
     handle: str = Field(min_length=1)

@@ -1,0 +1,117 @@
+"""The numbers the demo prints: counts per agent per arm, the delta, and the lines around it."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.demo.audit import audit, leak
+from scripts.demo.rebuild import fingerprint, rebuild
+from scripts.demo.recorded import ARMS, fixture_path, load
+from scripts.demo.report import (
+    ATTRIBUTION,
+    DELTA_METRIC,
+    DELTA_NULL_REASON,
+    ArmCounts,
+    as_dict,
+    collect,
+    render,
+)
+
+
+class NumberTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.recorded = load(fixture_path())
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="prior-demo-")))
+        self.path = rebuild(self.recorded, self.root / "demo.db")
+        self.now = self.recorded.known_at
+        self.numbers = collect(self.path, self.recorded, now=self.now)
+        self.replay = audit(self.path, self.recorded.case_ids)
+        self.leak = leak(self.path)
+        self.text = render(
+            self.numbers, self.replay, self.leak, self.recorded.dataset, ATTRIBUTION
+        )
+
+    def test_counts_are_one_row_per_agent_per_arm(self):
+        by_key = {(row.agent_id, row.arm): row for row in self.numbers.rows}
+        self.assertEqual(
+            len(by_key),
+            len([agent for agent in self.recorded.agents if agent.present]) * len(ARMS),
+            "every present agent gets every arm, and an absent one gets none",
+        )
+        self.assertEqual(
+            by_key[("ag_memecoin", "no_memory")],
+            ArmCounts(agent_id="ag_memecoin", arm="no_memory", cases=1, settled=0, recalled_rules=0),
+        )
+        self.assertEqual(
+            by_key[("ag_memecoin", "prior")],
+            ArmCounts(agent_id="ag_memecoin", arm="prior", cases=1, settled=0, recalled_rules=0),
+        )
+        for arm in ARMS:
+            self.assertNotIn(("ag_prediction", arm), by_key)
+
+    def test_no_case_has_settled_so_the_delta_is_null_with_its_reason(self):
+        (delta,) = self.numbers.deltas
+        self.assertEqual(delta.agent_id, "ag_memecoin")
+        self.assertEqual(delta.metric, DELTA_METRIC)
+        self.assertIsNone(delta.prior)
+        self.assertIsNone(delta.no_memory)
+        self.assertIsNone(delta.delta)
+        self.assertIsNone(delta.ci)
+        self.assertEqual(delta.reason, DELTA_NULL_REASON)
+
+    def test_the_absent_agent_is_carried_and_not_a_delta(self):
+        self.assertEqual([agent.id for agent in self.numbers.absent], ["ag_prediction"])
+        self.assertEqual([delta.agent_id for delta in self.numbers.deltas], ["ag_memecoin"])
+
+    def test_collecting_leaves_the_demo_store_untouched(self):
+        before = fingerprint(self.path, as_of=self.now)
+        collect(self.path, self.recorded, now=self.now)
+        self.assertEqual(fingerprint(self.path, as_of=self.now), before)
+
+    def test_render_prints_counts_under_their_header(self):
+        lines = self.text.split("\n")
+        header = lines.index("agent\tarm\tcases\tsettled\trecalled_rules")
+        self.assertEqual(lines[header + 1], "ag_memecoin\tno_memory\t1\t0\t0")
+        self.assertEqual(lines[header + 2], "ag_memecoin\tprior\t1\t0\t0")
+        self.assertTrue(lines[header + 3].startswith("audit\t"))
+
+    def test_render_prints_the_audit_gate_as_one_passed_line(self):
+        self.assertIn("audit\tcases\t2\tviolations\t0\tpassed\ttrue", self.text)
+        self.assertNotIn("violation\t", self.text)
+
+    def test_render_prints_the_leak_read(self):
+        self.assertIn(
+            f"leak\tpassed\ttrue\tcutoffs_checked\t{self.leak.cutoffs_checked}",
+            self.text,
+        )
+
+    def test_render_prints_the_delta_as_null_with_its_ci_and_reason(self):
+        self.assertIn(
+            "delta\tag_memecoin\tmean_excess_when_proceed\tprior\t-\tno_memory\t-\tdelta\t-\tci\tnull",
+            self.text,
+        )
+        self.assertIn(f"reason\tag_memecoin\t{DELTA_NULL_REASON}", self.text)
+
+    def test_render_prints_the_absent_agent_with_its_reason(self):
+        self.assertIn("absent\tag_prediction\t", self.text)
+        self.assertIn("PR #16", self.text)
+
+    def test_render_ends_with_the_attribution_and_no_trailing_newline(self):
+        self.assertTrue(self.text.endswith(f"attribution\t{ATTRIBUTION}"))
+        self.assertEqual(self.recorded.provenance["attribution"], ATTRIBUTION)
+
+    def test_as_dict_mirrors_the_rendered_lines(self):
+        payload = as_dict(self.numbers, self.replay, self.leak, self.recorded.dataset)
+        self.assertEqual(payload["dataset"], self.recorded.dataset)
+        self.assertEqual(payload["counts"][0]["agent_id"], "ag_memecoin")
+        self.assertEqual(payload["audit"]["cases_audited"], sorted(self.recorded.case_ids))
+        self.assertTrue(payload["audit"]["passed"])
+        self.assertEqual(payload["leak"]["violations"], list(self.leak.violations))
+        (delta,) = payload["deltas"]
+        self.assertEqual(delta["metric"], DELTA_METRIC)
+        self.assertIsNone(delta["delta"])
+        self.assertIsNone(delta["ci"])
+        self.assertEqual(payload["absent"][0]["id"], "ag_prediction")
+

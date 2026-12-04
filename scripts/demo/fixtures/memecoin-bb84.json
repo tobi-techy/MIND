@@ -1,0 +1,183 @@
+{
+  "agents": [
+    {
+      "id": "ag_memecoin",
+      "kind": "spot",
+      "present": true,
+      "reason": null
+    },
+    {
+      "id": "ag_prediction",
+      "kind": "prediction",
+      "present": false,
+      "reason": "no prediction case is recorded on this branch: the Jupiter prediction adapter is unmerged in PR #16 and the store holding those cases is unreachable from here"
+    }
+  ],
+  "cases": [
+    {
+      "action": "buy",
+      "agent_id": "ag_memecoin",
+      "arm": "no_memory",
+      "decided_at": "2026-12-03T22:47:21.722011Z",
+      "execution": {
+        "case_id": "case_without_acd4c4a0832d",
+        "fees_usd": 0.0007002677500084373,
+        "fill_price": null,
+        "filled_pct": null,
+        "fills": [],
+        "known_at": "2026-12-03T22:47:39.095446Z",
+        "quote_price": 0.00017156499524896806,
+        "recorded_by": null,
+        "slippage_pct": 0.6745720825622947,
+        "status": "not_sent",
+        "synthetic": false,
+        "tx_sig": null,
+        "version": 1
+      },
+      "id": "case_without_acd4c4a0832d",
+      "inputs": [],
+      "instrument": {
+        "chain": "solana",
+        "market_id": "JDr2NLW1FArFFxUGpz39xiz7mfWiVqZd8zgxWD4gHEry",
+        "mint": "BB843oCDKgqZyQXiGfF5RAHF1ZYsEBQx8oxGq5dPZqHq",
+        "symbol": "BB84",
+        "venue": null
+      },
+      "kind": "spot",
+      "known_at": "2026-12-03T22:47:21.722011Z",
+      "reasoning": null,
+      "recalled": {
+        "cutoff": "2026-12-03T22:47:21.722011Z",
+        "max_known_at": null,
+        "retrieved": [],
+        "trace_id": "tr_demo_without_memory"
+      },
+      "recorded_at": "2026-12-03T22:47:39.095446Z",
+      "size": {
+        "leverage": null,
+        "probability": null,
+        "quote_amount": 0.01,
+        "quote_ccy": "SOL"
+      },
+      "snapshot": {
+        "facts": {
+          "authority_owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "block_id": 477141304,
+          "decimals": 6,
+          "freeze_authority_active": false,
+          "geckoterminal_reserve_usd": 35327.012,
+          "liquidity_usd": 17635.69273771514,
+          "mint_authority_active": false,
+          "pool_created_at": "2026-11-07T15:59:16Z",
+          "price_change_24h_pct": 162.92091319658812,
+          "price_usd": 0.00017156499524896806,
+          "price_usd_source": "jupiter /swap/v2/order outUsdValue / outAmount",
+          "sol_price_usd": 70.05617974114202,
+          "sol_price_usd_source": "jupiter /price/v3",
+          "token_age_hours": 631.0124227808333
+        },
+        "seen_at": "2026-12-03T22:47:21.722011Z"
+      },
+      "subject_id": null,
+      "synthetic": false
+    },
+    {
+      "action": "buy",
+      "agent_id": "ag_memecoin",
+      "arm": "prior",
+      "decided_at": "2026-12-03T22:47:21.722011Z",
+      "execution": {
+        "case_id": "case_with_c06fb3dbb8b1",
+        "fees_usd": 0.0007002677500084373,
+        "fill_price": null,
+        "filled_pct": null,
+        "fills": [],
+        "known_at": "2026-12-03T22:47:39.095446Z",
+        "quote_price": 0.00017156499524896806,
+        "recorded_by": null,
+        "slippage_pct": 0.6745720825622947,
+        "status": "not_sent",
+        "synthetic": false,
+        "tx_sig": null,
+        "version": 1
+      },
+      "id": "case_with_c06fb3dbb8b1",
+      "inputs": [],
+      "instrument": {
+        "chain": "solana",
+        "market_id": "JDr2NLW1FArFFxUGpz39xiz7mfWiVqZd8zgxWD4gHEry",
+        "mint": "BB843oCDKgqZyQXiGfF5RAHF1ZYsEBQx8oxGq5dPZqHq",
+        "symbol": "BB84",
+        "venue": null
+      },
+      "kind": "spot",
+      "known_at": "2026-12-03T22:47:21.722011Z",
+      "reasoning": null,
+      "recalled": {
+        "cutoff": "2026-12-03T22:47:21.722011Z",
+        "max_known_at": null,
+        "retrieved": [],
+        "trace_id": "tr_demo_with_prior"
+      },
+      "recorded_at": "2026-12-03T22:47:39.095446Z",
+      "size": {
+        "leverage": null,
+        "probability": null,
+        "quote_amount": 0.01,
+        "quote_ccy": "SOL"
+      },
+      "snapshot": {
+        "facts": {
+          "authority_owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "block_id": 477141304,
+          "decimals": 6,
+          "freeze_authority_active": false,
+          "geckoterminal_reserve_usd": 35327.012,
+          "liquidity_usd": 17635.69273771514,
+          "mint_authority_active": false,
+          "pool_created_at": "2026-11-07T15:59:16Z",
+          "price_change_24h_pct": 162.92091319658812,
+          "price_usd": 0.00017156499524896806,
+          "price_usd_source": "jupiter /swap/v2/order outUsdValue / outAmount",
+          "sol_price_usd": 70.05617974114202,
+          "sol_price_usd_source": "jupiter /price/v3",
+          "token_age_hours": 631.0124227808333
+        },
+        "seen_at": "2026-12-03T22:47:21.722011Z"
+      },
+      "subject_id": null,
+      "synthetic": false
+    }
+  ],
+  "dataset": "memecoin-bb84",
+  "provenance": {
+    "assigned": [
+      "agent ids ag_memecoin (present) and ag_prediction (absent): the handoff preserved no agent id",
+      "recalled.trace_id tr_demo_without_memory and tr_demo_with_prior: the handoff preserved no trace id",
+      "known_at equals decided_at on each case: the handoff preserved no case knowledge time, and a decision is knowable when it is made",
+      "recorded_at is the run's finished_at: the handoff preserved no per-case write time"
+    ],
+    "attribution": "Data by Coingecko API",
+    "handoff": "handoffs/MIND-16-memecoin.json",
+    "notes": [
+      "The handoff's signed flag has no field on Execution; the recorded execution carries status not_sent and a null tx_sig.",
+      "horizon_demo belongs to a decision at 2026-12-02T22:00:00+00:00, not to either case here: its 1h reading is late with no candle and its 6h and 24h readings are the only candle prices the run kept.",
+      "Simulated execution only. Nothing in this fixture was sent to a chain."
+    ],
+    "report": "reports/MIND-16.md",
+    "run_finished_at": "2026-12-03T22:47:39.095446+00:00",
+    "run_started_at": "2026-12-03T22:47:21.419517+00:00",
+    "transcribed": [
+      "case ids from the recorded block: case_without_acd4c4a0832d and case_with_c06fb3dbb8b1",
+      "arm action buy and run decision accept from the recorded block",
+      "env test, kind spot and synthetic false from the run",
+      "decided_at is tokens_checked[0].decision_time, the moment the BB84 decision was made",
+      "snapshot.seen_at is the same instant as tokens_checked[0].price_as_of, the price read the decision used",
+      "every snapshot fact is rebuilt from tokens_checked[0] and the recorded price reads, because the handoff does not carry the snapshot dict itself",
+      "recalled.cutoff is the decision time and recalled.retrieved is empty because the run recorded recall_rules 0",
+      "size is quote_lamports 10000000 at 9 decimals, 0.01 SOL",
+      "execution is the recorded not_sent execution: quote_price, null fill_price, slippage_pct, fees_usd, null tx_sig",
+      "arm is declared on each case, and the loader refuses a case whose arm disagrees with its id prefix"
+    ]
+  }
+}

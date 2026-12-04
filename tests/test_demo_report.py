@@ -81,6 +81,11 @@ class NumberTests(unittest.TestCase):
         self.assertIn("audit\tcases\t2\tviolations\t0\tpassed\ttrue", self.text)
         self.assertNotIn("violation\t", self.text)
 
+    def test_render_names_what_this_pass_audited_and_when_a_full_pass_last_ran(self):
+        self.assertIn("\taudited_this_tick\t2\t", self.text)
+        self.assertIn("\tlast_full_pass\t2026-", self.text)
+        self.assertNotIn("last_full_pass\tnever", self.text)
+
     def test_render_prints_the_leak_read(self):
         self.assertIn(
             f"leak\tpassed\ttrue\tcutoffs_checked\t{self.leak.cutoffs_checked}",

@@ -2,6 +2,26 @@
   "name": "prior-sdk",
   "version": "0.1.0",
   "description": "Thin TypeScript client for the Prior API. Not a second store.",
+  "license": "MIT",
+  "author": "Tobi Omotade",
+  "keywords": [
+    "prior",
+    "trading agents",
+    "agent memory",
+    "point-in-time",
+    "evals",
+    "esm",
+    "typescript"
+  ],
+  "homepage": "https://github.com/tobi-techy/prior/tree/main/sdk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tobi-techy/prior.git",
+    "directory": "sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/tobi-techy/prior/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=18"
@@ -16,6 +36,10 @@
     "dist",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "tsc -p tsconfig.test.json --pretty false && node --test --test-concurrency=1 dist-test/test/*.test.js"
@@ -24,5 +48,5 @@
     "@types/node": "26.6.11",
     "typescript": "7.0.2"
   },
-  "private": true
+  "private": false
 }

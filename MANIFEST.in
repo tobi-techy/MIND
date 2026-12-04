@@ -1,0 +1,12 @@
+include LICENSE
+include README.md
+include RELEASING.md
+
+graft tests
+graft examples
+graft prior/adapters/tests
+graft prior/cli/tests
+graft prior/mcp/tests
+graft prior/sdk/tests
+
+global-exclude *.py[cod]

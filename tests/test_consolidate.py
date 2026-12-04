@@ -1,0 +1,372 @@
+"""Consolidation proposes rule versions from settled cases. It promotes nothing."""
+
+from __future__ import annotations
+
+import copy
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from prior.core.models import (
+    Attribution,
+    Case,
+    Outcome,
+    Recalled,
+    RetrievedItem,
+    RuleEffect,
+    RuleVersion,
+)
+from prior.services.consolidate import (
+    FDR_Q,
+    MIN_EVIDENCE,
+    benjamini_hochberg_q,
+    consolidate,
+    promotable,
+)
+from prior.store.sqlite import Store
+from tests.prior_factory import AGENT, case, utc
+
+WHEN = utc(2026, 11, 1, 12, 0, 0)
+LATER = utc(2026, 12, 5, 12, 0, 0)
+DRAFT_TEXT = "injected"
+FACT = "top10_holders_pct"
+
+
+def _case(
+    case_id: str,
+    day: int,
+    *,
+    action: str = "buy",
+    facts: dict | None = None,
+    recalled: Recalled | None = None,
+    agent: str = AGENT,
+) -> Case:
+    item = case(
+        case_id,
+        WHEN + timedelta(days=day),
+        facts={FACT: 70, "price_usd": 1} if facts is None else facts,
+        action=action,
+        recalled=recalled,
+    )
+    return item if agent == AGENT else item.model_copy(update={"agent_id": agent})
+
+
+def _outcome(
+    case_id: str,
+    day: int,
+    *,
+    label: str = "loss",
+    excess: float | None = -12.0,
+    status: str = "settled",
+    known_day: int | None = None,
+    no_attribution: bool = False,
+) -> Outcome:
+    settled_at = WHEN + timedelta(days=day, hours=2)
+    known_day = day if known_day is None else known_day
+    return Outcome(
+        case_id=case_id,
+        version=1,
+        settled_at=settled_at,
+        settled_by="manual",
+        label=label,
+        known_at=WHEN + timedelta(days=known_day, hours=2),
+        attribution=None
+        if no_attribution
+        else Attribution(
+            benchmark="SOL",
+            benchmark_return_pct=-1,
+            excess_return_pct=excess,
+            decision_quality=None if excess is None else excess / 100,
+        ),
+        synthetic=True,
+        inputs=(case_id,),
+        status=status,
+    )
+
+
+def _record(store: Store, pairs: list[tuple[Case, Outcome | None]]) -> None:
+    for item, settled in pairs:
+        store.record_case(item)
+        if settled is not None:
+            store.record_outcome(settled)
+
+
+def _losses(count: int, *, start: int = 0, prefix: str = "case_loss") -> list[tuple[Case, Outcome | None]]:
+    return [
+        (_case(f"{prefix}_{index}", start + index), _outcome(f"{prefix}_{index}", start + index))
+        for index in range(count)
+    ]
+
+
+def _skip_rule(store: Store, rule_id: str, handle: str, value: float, *, effect: str = "skip") -> RuleVersion:
+    seed = _case("case_seed", 0)
+    store.record_case(seed)
+    version = RuleVersion(
+        id=rule_id,
+        rule_id=rule_id,
+        handle=handle,
+        agent_id=AGENT,
+        condition={"all": [{"fact": FACT, "op": ">=", "value": value}]},
+        effect=RuleEffect(type="skip" if effect == "skip" else "prefer"),
+        text="Synthetic skip rule.",
+        evidence=("case_seed",),
+        valid_from=WHEN,
+        known_at=WHEN,
+        status="current",
+        synthetic=True,
+    )
+    store.record_rule(version)
+    return version
+
+
+def _recalled(rule_id: str, when: datetime) -> Recalled:
+    return Recalled(
+        trace_id="tr_fixture",
+        cutoff=when,
+        retrieved=(RetrievedItem(type="rule", id=rule_id, known_at=WHEN, matched=True),),
+        max_known_at=WHEN,
+    )
+
+
+class _StoreMixin:
+    def _store(self) -> Store:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(Path(directory.name) / "prior.db")
+        self.addCleanup(store.close)
+        return store
+
+
+class ProposalTests(_StoreMixin, unittest.TestCase):
+    def test_eight_shared_losses_propose_one_version_stamped_at_the_run_time(self) -> None:
+        store = self._store()
+        _record(store, _losses(MIN_EVIDENCE))
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(result.known_at, LATER)
+        self.assertEqual(len(result.proposed), 1)
+        proposed = result.proposed[0]
+        self.assertEqual(proposed.status, "proposed")
+        self.assertEqual(proposed.handle, "R-evidence")
+        self.assertEqual(proposed.condition, {"all": [{"fact": FACT, "op": ">=", "value": 70}]})
+        self.assertEqual(proposed.valid_from, LATER)
+        self.assertEqual(proposed.known_at, LATER)
+        self.assertEqual(proposed.text, DRAFT_TEXT)
+        self.assertEqual(proposed.evidence, tuple(item.id for item in result.considered))
+        self.assertEqual(proposed.inputs, proposed.evidence)
+
+    def test_only_settled_cases_known_by_the_run_are_considered(self) -> None:
+        store = self._store()
+        _record(store, _losses(MIN_EVIDENCE - 1))
+        late = _case("case_late", MIN_EVIDENCE - 1)
+        _record(store, [(late, _outcome("case_late", MIN_EVIDENCE - 1, known_day=60))])
+        pending = _case("case_pending", MIN_EVIDENCE)
+        _record(store, [(pending, _outcome("case_pending", MIN_EVIDENCE, status="open"))])
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        considered = tuple(item.id for item in result.considered)
+        self.assertEqual(len(considered), MIN_EVIDENCE - 1)
+        self.assertNotIn("case_late", considered)
+        self.assertNotIn("case_pending", considered)
+        self.assertEqual(result.proposed, ())
+
+    def test_another_agents_cases_do_not_count(self) -> None:
+        store = self._store()
+        _record(store, _losses(MIN_EVIDENCE - 1))
+        _record(
+            store,
+            [
+                (_case("case_other", MIN_EVIDENCE - 1, agent="ag_other"), _outcome("case_other", MIN_EVIDENCE - 1)),
+            ],
+        )
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(result.proposed, ())
+
+    def test_cases_that_share_no_numeric_fact_propose_nothing(self) -> None:
+        store = self._store()
+        _record(
+            store,
+            [
+                (_case(f"case_thin_{index}", index, facts={"market_status": "open"}), _outcome(f"case_thin_{index}", index))
+                for index in range(MIN_EVIDENCE)
+            ],
+        )
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(len(result.considered), MIN_EVIDENCE)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.candidates_tried, 0)
+
+    def test_a_case_with_positive_excess_never_seeds_a_skip(self) -> None:
+        store = self._store()
+        _record(
+            store,
+            [
+                (_case(f"case_win_{index}", index), _outcome(f"case_win_{index}", index, label="win", excess=9.0))
+                for index in range(MIN_EVIDENCE)
+            ],
+        )
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(len(result.considered), MIN_EVIDENCE)
+        self.assertEqual(result.proposed, ())
+
+    def test_nothing_is_promoted_and_the_current_rule_stays_current(self) -> None:
+        store = self._store()
+        current = _skip_rule(store, "rv_current", "R-current", 40)
+        _record(store, _losses(MIN_EVIDENCE))
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(len(result.proposed), 1)
+        stored = {version.id: version for version in store.rule_versions(LATER)}
+        self.assertEqual(stored[current.id].status, "current")
+        self.assertEqual(stored[result.proposed[0].id].status, "proposed")
+
+    def test_the_injected_draft_sees_only_the_considered_cases(self) -> None:
+        store = self._store()
+        _record(store, _losses(MIN_EVIDENCE))
+        seen: list[tuple[dict, tuple[str, ...]]] = []
+
+        def draft(condition: dict, cases: tuple[Case, ...]) -> str:
+            seen.append((condition, tuple(item.id for item in cases)))
+            return DRAFT_TEXT
+
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], result.proposed[0].condition)
+        self.assertEqual(seen[0][1], tuple(item.id for item in result.considered))
+
+    def test_the_supplied_cases_are_not_mutated(self) -> None:
+        store = self._store()
+        _record(store, _losses(MIN_EVIDENCE))
+        before = copy.deepcopy(store.cases(LATER))
+        consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(store.cases(LATER), before)
+
+
+class TooCautiousTests(_StoreMixin, unittest.TestCase):
+    def _recalled_skip(
+        self,
+        store: Store,
+        rule_id: str,
+        count: int,
+        *,
+        label: str,
+        start: int = 10,
+        excess: float | None,
+    ) -> None:
+        for index in range(count):
+            case_id = f"case_{label}_{index}"
+            when = WHEN + timedelta(days=start + index)
+            _record(
+                store,
+                [
+                    (
+                        _case(case_id, start + index, action="skip", recalled=_recalled(rule_id, when)),
+                        _outcome(
+                            case_id,
+                            start + index,
+                            label=label,
+                            excess=excess,
+                        ),
+                    )
+                ],
+            )
+
+    def test_a_rule_that_missed_more_runners_than_it_saved_is_loosened(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
+        self.assertEqual(len(loosened), 1)
+        self.assertEqual(loosened[0].status, "proposed")
+        self.assertEqual(loosened[0].valid_from, LATER)
+        self.assertEqual(loosened[0].known_at, LATER)
+        self.assertGreater(loosened[0].condition["all"][0]["value"], 40)
+        self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
+        self.assertEqual(result.candidates_tried, 1)
+
+    def test_a_skip_the_token_rose_through_does_not_count_as_a_save(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
+        self._recalled_skip(store, rule.id, 5, label="dump_avoided", start=20, excess=0.9)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
+        self.assertEqual(len(loosened), 1)
+        self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
+
+    def test_a_dump_avoided_case_with_no_excess_is_neither_saved_nor_missed(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
+        self._recalled_skip(store, rule.id, 5, label="dump_avoided", start=20, excess=None)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
+        self.assertEqual(len(loosened), 1)
+        self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
+        self.assertNotIn("case_dump_avoided_0", loosened[0].evidence)
+
+    def test_a_runner_missed_case_with_no_excess_still_counts_as_a_full_miss(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=None)
+        self._recalled_skip(store, rule.id, 3, label="dump_avoided", start=20, excess=-1.0)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
+        self.assertEqual(len(loosened), 1)
+        self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
+        self.assertNotIn("case_dump_avoided_0", loosened[0].evidence)
+
+    def test_a_saved_skip_must_not_outweigh_the_missed_runners(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._recalled_skip(store, rule.id, 2, label="runner_missed", excess=-5.0)
+        self._recalled_skip(store, rule.id, 3, label="dump_avoided", start=20, excess=-1.0)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(result.proposed, ())
+        self.assertEqual(result.candidates_tried, 0)
+
+    def test_a_playbook_is_not_loosened(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_play", "R-play", 40, effect="prefer")
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(result.proposed, ())
+
+    def test_a_loosened_condition_that_covers_every_ordinary_value_is_dropped(self) -> None:
+        store = self._store()
+        rule = _skip_rule(store, "rv_loose", "R-loose", -5)
+        self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(result.proposed, ())
+        self.assertFalse(promotable({"all": [{"fact": FACT, "op": ">=", "value": -6.25}]}, LATER))
+
+
+class PromotableTests(unittest.TestCase):
+    def test_a_price_fact_is_never_promotable(self) -> None:
+        self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, LATER))
+        self.assertFalse(promotable({"all": [{"fact": "sol_price_usd", "op": ">", "value": 0}]}, LATER))
+
+    def test_a_condition_that_covers_every_ordinary_value_is_not_promotable(self) -> None:
+        self.assertFalse(promotable({"all": [{"fact": FACT, "op": ">=", "value": 0}]}, LATER))
+        self.assertFalse(promotable({"all": [{"fact": FACT, "op": "<", "value": 1000}]}, LATER))
+        self.assertFalse(promotable({}, LATER))
+
+    def test_a_narrow_condition_is_promotable(self) -> None:
+        self.assertTrue(promotable({"all": [{"fact": FACT, "op": ">=", "value": 70}]}, LATER))
+        self.assertTrue(promotable({"all": [{"fact": FACT, "op": ">", "value": 60}]}, LATER))
+
+
+class FalseDiscoveryTests(unittest.TestCase):
+    def test_the_run_gates_on_the_configured_q(self) -> None:
+        self.assertEqual(FDR_Q, 0.1)
+        self.assertEqual(MIN_EVIDENCE, 8)
+
+    def test_q_values_step_up_from_the_largest_p_value(self) -> None:
+        adjusted = benjamini_hochberg_q([0.01, 0.04, 0.03, 0.20])
+        for actual, expected in zip(adjusted, [0.04, 0.04 * 4 / 3, 0.04 * 4 / 3, 0.2]):
+            self.assertAlmostEqual(actual, expected)
+        self.assertEqual(benjamini_hochberg_q([]), [])
+        self.assertEqual(benjamini_hochberg_q([0.05]), [0.05])
+
+
+if __name__ == "__main__":
+    unittest.main()

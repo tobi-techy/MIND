@@ -38,10 +38,15 @@ export class Http {
       Authorization: `Bearer ${this.apiKey}`,
       Accept: "application/json",
     });
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+      options.timeoutMs,
+    );
     const init: RequestInit = {
       method: options.method,
       headers,
-      signal: AbortSignal.timeout(options.timeoutMs),
+      signal: controller.signal,
     };
     if (options.body !== undefined) {
       headers.set("Content-Type", "application/json");
@@ -58,6 +63,8 @@ export class Http {
         throw new TransportError("timeout");
       }
       throw new TransportError("upstream_unavailable");
+    } finally {
+      clearTimeout(timer);
     }
     const raw = await response.text();
     let parsed: unknown = null;

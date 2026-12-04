@@ -143,11 +143,8 @@ def _settled(cases: list[Case], cutoff: datetime, *, checkbacks: bool) -> tuple[
 
 def _metrics(cases: tuple[Case, ...], decisions: Decisions) -> dict[str, float | int | None]:
     skipped = [case for case in cases if decisions[case.id][0] == SKIP]
-    values = [
-        weighted
-        for case in cases
-        if decisions[case.id][0] != SKIP and (weighted := _weighted(case, decisions[case.id])) is not None
-    ]
+    proceeds = [case for case in cases if decisions[case.id][0] != SKIP]
+    values = [weighted for case in proceeds if (weighted := _taken(case, decisions[case.id])) is not None]
     avoided = [value for case in skipped if (value := excess(case)) is not None and value < 0]
     missed = [value for case in skipped if (value := excess(case)) is not None and value > 0]
     return {
@@ -155,6 +152,7 @@ def _metrics(cases: tuple[Case, ...], decisions: Decisions) -> dict[str, float |
         "cases": len(cases),
         "total_excess_pct": sum(values) if values else None,
         "mean_excess_when_proceed": _mean(values),
+        "unpriced_proceed_count": len(proceeds) - len(values),
         "win_rate": (sum(1 for value in values if value > 0) / len(values)) if values else None,
         "losses_avoided_usd": _sum(
             _pnl(case) for case in skipped if (value := excess(case)) is not None and value < 0
@@ -256,6 +254,14 @@ def _weighted(case: Case, decision: tuple[DecisionHint, float | None]) -> float 
         return 0.0
     multiplier = decision[1] if decision[1] is not None else 1.0
     return value * multiplier
+
+
+def _taken(case: Case, decision: tuple[DecisionHint, float | None]) -> float | None:
+    """The case's excess as a position this decision took. A recorded skip took none, so it carries no return."""
+
+    if case.action == "skip":
+        return None
+    return _weighted(case, decision)
 
 
 def _derangement(ids: list[str], seed: int) -> dict[str, str]:

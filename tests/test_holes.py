@@ -31,6 +31,16 @@ class HoleTests(unittest.TestCase):
         self.assertNotIn("price_usd", str(result.proposed[0].condition))
         self.assertTrue(promotable(result.proposed[0].condition, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, WHEN))
+        self.assertFalse(promotable({"all": [{"fact": "no_price_usd", "op": ">=", "value": 0}]}, WHEN))
+        self.assertEqual(
+            consolidate(
+                self._priced("no_price_usd", 8),
+                now=WHEN + timedelta(days=40),
+                agent_id=AGENT,
+                draft=lambda condition, cases: "injected",
+            ).proposed,
+            (),
+        )
         self._too_cautious_proposes(store)
 
     def test_resolved_market_with_negative_excess_is_eligible(self) -> None:
@@ -216,6 +226,34 @@ class _StoreMixin:
         self.addCleanup(directory.cleanup)
         store = Store(Path(directory.name) / "prior.db")
         self.addCleanup(store.close)
+        return store
+
+    def _priced(self, fact: str, count: int) -> Store:
+        store = self._store()
+        for index in range(count):
+            item = case(
+                f"{fact}_{index}",
+                WHEN + timedelta(days=index),
+                action="skip",
+                facts={fact: 0.4},
+            )
+            store.record_case(item)
+            store.record_outcome(
+                Outcome(
+                    case_id=item.id,
+                    version=1,
+                    settled_at=WHEN + timedelta(days=index, hours=25),
+                    label="resolved_no",
+                    known_at=WHEN + timedelta(days=index, hours=25),
+                    attribution=Attribution(
+                        benchmark="implied_probability",
+                        excess_return_pct=-8,
+                        decision_quality=-0.08,
+                    ),
+                    synthetic=True,
+                    inputs=(item.id,),
+                )
+            )
         return store
 
     def _resolved(self, label: str, count: int) -> Store:

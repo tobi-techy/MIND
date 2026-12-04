@@ -19,7 +19,8 @@ from prior.store.ports import CaseStore
 
 MIN_EVIDENCE = 8
 FDR_Q = 0.1
-_PRICE_FACTS = frozenset({"price_usd", "sol_price_usd"})
+_PRICE_ORDINARY = (0.01, 0.5, 1.0, 100.0)
+_FACT_ORDINARY = (0, 1, 10, 40, 70, 100)
 Draft = Callable[[dict[str, Any], tuple[Case, ...]], str]
 
 
@@ -32,9 +33,20 @@ class ConsolidationResult:
 
 
 def promotable(condition: dict[str, Any], as_of: datetime) -> bool:
-    """False when the condition would skip every token that has a price."""
+    """False when every ordinary value of a cited fact matches.
 
-    priced = ({"price_usd": price} for price in (0.01, 1.0, 100.0))
+    no_price_usd >= 0 is the same bug as price_usd > 0: any normal market
+    that simply has the fact is skipped.
+    """
+
+    cited = _cited_facts(condition)
+    if not cited:
+        return False
+    for fact in cited:
+        ordinary = _PRICE_ORDINARY if _is_price(fact) else _FACT_ORDINARY
+        if all(matches(condition, {fact: value}, as_of) for value in ordinary):
+            return False
+    priced = ({"price_usd": price} for price in _PRICE_ORDINARY)
     return not all(matches(condition, facts, as_of) for facts in priced)
 
 
@@ -112,7 +124,7 @@ def _condition_from(cases: list[Case]) -> dict[str, Any] | None:
     shared = set(cases[0].snapshot.facts)
     for case in cases[1:]:
         shared &= set(case.snapshot.facts)
-    shared -= _PRICE_FACTS
+    shared = {fact for fact in shared if not _is_price(fact)}
     for fact in sorted(shared):
         values = [_number(case.snapshot.facts.get(fact)) for case in cases]
         if any(value is None for value in values):
@@ -120,8 +132,12 @@ def _condition_from(cases: list[Case]) -> dict[str, Any] | None:
         numbers = [value for value in values if value is not None]
         threshold = min(numbers)
         condition = {"all": [{"fact": fact, "op": ">=", "value": threshold}]}
-        if all(matches(condition, case.snapshot.facts, case.decided_at) for case in cases):
-            return condition
+        when = cases[0].decided_at
+        if not all(matches(condition, case.snapshot.facts, case.decided_at) for case in cases):
+            continue
+        if not promotable(condition, when):
+            continue
+        return condition
     return None
 
 
@@ -147,6 +163,31 @@ def _too_cautious(rule: RuleVersion, cases: tuple[Case, ...], clock: datetime) -
     if matches(condition, {}, clock):
         return None
     return condition
+
+
+def _is_price(fact: str) -> bool:
+    return "price" in fact.lower()
+
+
+def _cited_facts(condition: dict[str, Any]) -> tuple[str, ...]:
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        fact = node.get("fact")
+        if isinstance(fact, str):
+            found.append(fact)
+        for key in ("all", "any"):
+            parts = node.get(key)
+            if isinstance(parts, list):
+                for part in parts:
+                    walk(part)
+        if isinstance(node.get("not"), dict):
+            walk(node["not"])
+
+    walk(condition)
+    return tuple(dict.fromkeys(found))
 
 
 def _leaf(condition: dict[str, Any]) -> dict[str, Any] | None:

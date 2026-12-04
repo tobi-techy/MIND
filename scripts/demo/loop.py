@@ -38,6 +38,7 @@ from prior.adapters.jupiter_predict import (
     parse_market,
     select_markets,
     spot_from_env,
+    tier_from_env,
     window_end,
 )
 from prior.adapters.prices.coingecko import CoinGeckoOnchainPrice
@@ -90,6 +91,7 @@ class TickResult:
     transport: str = "in-process"
     checkbacks_scope: str = "both_arms"
     mcp_trace_ids: tuple[str, ...] = ()
+    tier: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -105,6 +107,7 @@ class TickResult:
             "spot_subjects": list(self.spot_subjects),
             "spot_status": self.spot_status,
             "spot_cases": list(self.spot_cases),
+            "tier": self.tier,
             "ran": self.run.ran,
             "settled": self.run.settled,
             "failed": self.run.failed,
@@ -129,6 +132,7 @@ class TickResult:
             "spot_subjects",
             "spot_status",
             "spot_cases",
+            "tier",
             "ran",
             "settled",
             "failed",
@@ -357,12 +361,17 @@ def case_id(arm: str, subject: str, *, stamp: datetime | None = None) -> str:
     return f"{ARM_PREFIX[arm]}_{digest}"
 
 
+def coin_gecko_tier() -> str:
+    """One tier for both CoinGecko sources in a tick; the demo loop keeps its demo default."""
+
+    return tier_from_env("demo")
+
+
 def open_memecoin_source() -> CoinGeckoOnchainPrice | None:
     api_key = os.environ.get("COINGECKO_API_KEY", "").strip()
     if not api_key:
         return None
-    tier = os.environ.get("COINGECKO_TIER", "demo")
-    return CoinGeckoOnchainPrice(api_key, tier=tier)
+    return CoinGeckoOnchainPrice(api_key, tier=coin_gecko_tier())
 
 
 @dataclass(frozen=True)
@@ -433,6 +442,7 @@ def tick(
     now: datetime,
     sol: CoinGeckoSpot | None = None,
     spot: SpotMemecoin | Sequence[SpotMemecoin] | None = None,
+    tier: str | None = None,
     prior: PriorArm,
 ) -> TickResult:
     started = as_utc(now)
@@ -527,6 +537,7 @@ def tick(
         spot_subjects=tuple(spot_subjects),
         spot_status=spot_status,
         spot_cases=tuple(spot_ids),
+        tier=tier,
         run=run,
         errors=tuple(errors),
         transport=prior.transport,
@@ -868,12 +879,14 @@ def run_tick(
     try:
         jupiter = JupiterClient(UrlTransport(), clock)
         spot = spot_cohort(cohort)
+        sol = spot_from_env(UrlTransport(), clock, tier=coin_gecko_tier())
         return tick(
             store,
             jupiter,
             now=clock(),
-            sol=spot_from_env(UrlTransport(), clock),
+            sol=sol,
             spot=spot,
+            tier=sol.tier,
             prior=hosted if hosted is not None else LocalPrior(store),
         )
     finally:

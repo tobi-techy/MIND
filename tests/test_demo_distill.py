@@ -19,6 +19,7 @@ from scripts.demo.distill import as_dict, distill, main, render
 from tests.prior_factory import AGENT, case, utc
 
 WHEN = utc(2026, 11, 1, 12, 0, 0)
+BENCHMARK = -1.0
 CUTOFF = utc(2026, 12, 4, 9, 46, 0)
 FACT = "top10_holders_pct"
 
@@ -34,8 +35,9 @@ def _settled(case_id: str, when: datetime, *, excess: float = -12.0, status: str
         status=status,
         attribution=Attribution(
             benchmark="SOL",
-            benchmark_return_pct=-1,
+            benchmark_return_pct=BENCHMARK,
             excess_return_pct=excess,
+            decision_return_pct=excess + BENCHMARK,
             decision_quality=excess / 100,
         ),
         synthetic=True,

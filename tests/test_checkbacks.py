@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from prior.adapters.prices.coingecko import SpotPrice
-from prior.core.models import CheckBack, CheckBackReading, Execution, Fill, Instrument, Size
+from prior.core.models import Case, CheckBack, CheckBackReading, Execution, Fill, Instrument, Size
 from prior.services.checkback import (
     DEFAULT_HORIZONS,
     MAX_ATTEMPTS,
@@ -103,6 +103,15 @@ def _filled(*, fill=1.01, quote=1.00, fees=0.10, notional=50) -> object:
                 known_at=T0,
                 synthetic=True,
             ),
+        }
+    )
+
+
+def _intent(recorded: object, *, horizon: str = "24h", target: float = 20.0, stop: float = -10.0) -> Case:
+    return Case.model_validate(
+        {
+            **recorded.model_dump(mode="json"),
+            "intent": {"horizon": horizon, "target_pct": target, "stop_pct": stop},
         }
     )
 
@@ -355,6 +364,22 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(outcome.settled_by, "checkback:1h")
         self.assertEqual(outcome.price_path, {"1h": 0.1})
         self.assertEqual(outcome.version, 1)
+
+    def test_the_settled_path_answers_whether_the_intent_was_met(self) -> None:
+        intent = _intent(_filled(), target=20.0, stop=-10.0)
+        met = settle_from_readings(
+            intent,
+            _all_readings(intent, {"1h": 1.10, "6h": 1.15, "24h": 1.25, "7d": 1.30}),
+            previous=None,
+        )
+        missed_case = _intent(_filled(), target=40.0, stop=-10.0)
+        missed = settle_from_readings(
+            missed_case,
+            _all_readings(missed_case, {"1h": 1.02, "6h": 1.05, "24h": 1.01, "7d": 0.99}),
+            previous=None,
+        )
+        self.assertIs(met.attribution.intent_met, True)
+        self.assertIs(missed.attribution.intent_met, False)
 
     def test_settlement_appends_a_version_and_leaves_the_previous_one(self) -> None:
         recorded = case("case_buy", T0, facts={"price_usd": 1})

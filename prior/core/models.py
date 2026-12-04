@@ -291,6 +291,14 @@ class Subject(PriorModel):
     synthetic: bool
 
 
+class Intent(PriorModel):
+    """The move a decision meant to make: the target it wanted, the stop it refused, and by when."""
+
+    horizon: str = Field(min_length=1)
+    target_pct: float = Field(gt=0)
+    stop_pct: float = Field(lt=0)
+
+
 class Case(PriorModel):
     id: str = Field(min_length=1)
     agent_id: str = Field(min_length=1)
@@ -303,6 +311,7 @@ class Case(PriorModel):
     decided_at: UtcDateTime
     snapshot: Snapshot
     reasoning: str | None = None
+    intent: Intent | None = None
     recalled: Recalled | None = None
     recorded_at: UtcDateTime
     known_at: UtcDateTime

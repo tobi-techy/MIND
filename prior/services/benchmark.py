@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from prior.core.models import Attribution, Case, CheckBack
+from prior.services.checkback import TIMED_HORIZONS
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
 _SHORT = frozenset({"sell", "open_short", "close"})
@@ -38,6 +39,7 @@ def attribute(
     exit_price: float | None,
     sol_exit: float | None,
     resolution: str | None,
+    path: dict[str, float] | None = None,
 ) -> Attribution:
     benchmark_name: str | None = None
     benchmark_return: float | None = None
@@ -65,10 +67,52 @@ def attribute(
         excess_return_pct=excess,
         execution_cost_pct=_execution_cost(case),
         decision_return_pct=decision_return,
-        intent_met=None,
+        intent_met=_intent_met(case, primary, entry=entry_price, path=path),
         luck_flag="unclear",
         decision_quality=quality,
     )
+
+
+def _intent_met(
+    case: Case,
+    primary: CheckBack | None,
+    *,
+    entry: float | None,
+    path: dict[str, float] | None,
+) -> bool | None:
+    """Whether the settled path touched the target before the stop, inside the horizon the case meant."""
+
+    intent = case.intent
+    if intent is None or entry is None or entry <= 0:
+        return None
+    window = _intent_window(intent.horizon, primary=primary, path=path or {})
+    if not window:
+        return None
+    target = entry * (1.0 + intent.target_pct / 100.0)
+    stop = entry * (1.0 + intent.stop_pct / 100.0)
+    for price in window:
+        if price >= target:
+            return True
+        if price <= stop:
+            return False
+    return False
+
+
+def _intent_window(horizon: str, *, primary: CheckBack | None, path: dict[str, float]) -> tuple[float, ...]:
+    """Priced points in the order they were read, cut at the intent horizon. Empty when that window was never read."""
+
+    timed = sorted((TIMED_HORIZONS[name], price) for name, price in path.items() if name in TIMED_HORIZONS)
+    end = TIMED_HORIZONS.get(horizon)
+    if end is not None:
+        if horizon not in path:
+            return ()
+        return tuple(price for delta, price in timed if delta <= end)
+    if primary is None or primary.horizon != horizon:
+        return ()
+    window = [price for _, price in timed]
+    if primary.price_usd is not None:
+        window.append(primary.price_usd)
+    return tuple(window)
 
 
 def _implied(case: Case) -> float | None:

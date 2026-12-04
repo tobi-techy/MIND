@@ -16,8 +16,9 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -220,7 +221,10 @@ def wrap(
             result = fn(*args, **kwargs)
         except Exception:
             if resolved.record_failed:
-                _attach(case, _failed_execution(recorder))
+                try:
+                    _attach(case, _failed_execution(recorder))
+                except Exception:
+                    pass
             raise
         if _is_keypair_object(result):
             raise KeypairRefusal()
@@ -394,15 +398,29 @@ def _attach(case: Any, record: ExecutionRecord) -> None:
 def _fills(fields: Mapping[str, Any], *, fill_price: float | None) -> list[Fill]:
     raw = fields.get("fills")
     if isinstance(raw, (list, tuple)) and raw:
-        return [Fill.model_validate(item) for item in raw]
+        return [_fill(item) for item in raw]
     qty = _number(fields.get("qty"))
     if fill_price is None or qty is None:
         return []
-    at = fields.get("at")
-    when = at if isinstance(at, datetime) else _parse_time(at)
+    when = _when(fields.get("at"))
     if when is None:
-        when = datetime.now(timezone.utc)
+        return []
     return [Fill(qty=qty, price=fill_price, at=when)]
+
+
+def _fill(item: Any) -> Fill:
+    if isinstance(item, Mapping):
+        known = {key: item[key] for key in ("qty", "price", "at") if key in item}
+        return Fill.model_validate(known)
+    return Fill.model_validate(item)
+
+
+def _when(value: Any) -> datetime | None:
+    """The fill time the caller supplied, or None. A missing time invents nothing."""
+
+    if isinstance(value, datetime):
+        return value
+    return _parse_time(value)
 
 
 def _status(fields: Mapping[str, Any]) -> tuple[ExecutionStatus, bool]:
@@ -458,7 +476,11 @@ def _action(case: Any) -> str | None:
         value = case.get("action")
     else:
         value = getattr(case, "action", None)
-    return value if isinstance(value, str) else None
+    value = getattr(value, "value", value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower().replace(" ", "_").replace("-", "_")
+    return text or None
 
 
 def _first(fields: Mapping[str, Any], *keys: str) -> Any:
@@ -471,8 +493,11 @@ def _first(fields: Mapping[str, Any], *keys: str) -> Any:
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        number = float(value)
+    if isinstance(value, (int, float, Decimal, Fraction)):
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return None
     elif isinstance(value, str):
         try:
             number = float(Decimal(value))

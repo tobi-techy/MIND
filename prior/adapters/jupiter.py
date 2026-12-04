@@ -11,8 +11,12 @@ already carries. ``outUsdValue`` divided by ``outAmount`` scaled by
 ``outputDecimals`` (or ``outDecimals``) is the quote price. The fill price
 uses the quote's ``inUsdValue`` per input base unit times the executed input,
 divided by the executed output in whole tokens. Base units alone, a missing
-decimal count, or a missing USD value leave the price unset. This module does
-not fetch a price and does not substitute a placeholder.
+decimal count, or a missing USD value leave the price unset. Both derived
+prices are per **output** token, so they are an entry price only when the case
+buys the output mint; a sell (the instrument is the input mint) cannot be
+priced from this payload, which carries no input decimal count, and is left
+unset. This module does not fetch a price and does not substitute a
+placeholder.
 
 Swap API V2, read 2026-12-03 from
 https://developers.jup.ag/docs/api-reference/swap/order: ``priceImpact`` is

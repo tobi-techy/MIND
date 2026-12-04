@@ -1,8 +1,10 @@
 """Check-back reads for a recording path.
 
-The store's check-back loop is not patched here. A late read uses the pool
-candle that contains the due time when the source returned one. It does not
-copy a single now-price onto 1h, 6h, and 24h. known_at is the fetch time.
+The store's check-back loop is not patched here. A late read uses the newest
+pool candle that closed at or before the due time when the source returned
+one, so the reading is never priced with a candle whose close is knowable
+after the due time. It does not copy a single now-price onto 1h, 6h, and 24h.
+known_at is the fetch time.
 """
 
 from __future__ import annotations
@@ -88,7 +90,15 @@ def _covering(
     due: datetime,
     width_seconds: int,
 ) -> Mapping[str, Any] | None:
+    """The newest candle that closed at or before ``due``.
+
+    A candle still open at ``due`` is skipped: its close is knowable only at
+    ``open_time + width``, after the horizon it would label.
+    """
+
     width = timedelta(seconds=width_seconds)
+    newest: Mapping[str, Any] | None = None
+    newest_open: datetime | None = None
     for candle in candles:
         open_time = candle.get("open_time")
         close = candle.get("close")
@@ -96,6 +106,9 @@ def _covering(
             continue
         if isinstance(close, bool):
             continue
-        if open_time <= due < open_time + width:
-            return candle
-    return None
+        if open_time + width > due:
+            continue
+        if newest_open is None or open_time > newest_open:
+            newest = candle
+            newest_open = open_time
+    return newest

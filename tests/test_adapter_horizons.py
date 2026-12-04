@@ -24,9 +24,9 @@ class HorizonReadTests(unittest.TestCase):
 
     def test_late_read_uses_the_due_candle_not_one_now_price(self) -> None:
         candles = [
-            _candle(T0 + timedelta(hours=1), 1.1),
-            _candle(T0 + timedelta(hours=6), 1.6),
-            _candle(T0 + timedelta(hours=24), 2.4),
+            _candle(T0, 1.1),
+            _candle(T0 + timedelta(hours=5), 1.6),
+            _candle(T0 + timedelta(hours=23), 2.4),
         ]
         readings = read_horizons(
             decided_at=T0,
@@ -39,11 +39,26 @@ class HorizonReadTests(unittest.TestCase):
         self.assertNotIn(9.0, [item["price_usd"] for item in readings])
         self.assertTrue(all(item["known_at"] == T0 + timedelta(hours=30) for item in readings))
 
+    def test_a_candle_still_open_at_due_is_never_read(self) -> None:
+        candles = [
+            _candle(T0, 1.0),
+            _candle(T0 + timedelta(hours=1), 9.9),
+        ]
+        readings = read_horizons(
+            decided_at=T0,
+            fetched_at=T0 + timedelta(hours=30),
+            candles=candles,
+        )
+        self.assertEqual(readings[0]["status"], "candle")
+        self.assertEqual(readings[0]["price_usd"], 1.0)
+        self.assertEqual(readings[0]["candle_open"], T0)
+        self.assertEqual([item["price_usd"] for item in readings[1:]], [9.9, 9.9])
+
     def test_missing_candle_is_late_and_not_the_now_price(self) -> None:
         readings = read_horizons(
             decided_at=T0,
             fetched_at=T0 + timedelta(hours=30),
-            candles=[_candle(T0 + timedelta(hours=2), 4.0)],
+            candles=[_candle(T0 + timedelta(hours=25), 4.0)],
             now_price=9.0,
         )
         self.assertEqual([item["status"] for item in readings], ["late", "late", "late"])

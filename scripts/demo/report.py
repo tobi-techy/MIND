@@ -55,6 +55,7 @@ class PoolCounts:
     agent_id: str
     cases: int
     attributed: int
+    known: int
     skipped: tuple[tuple[str, int], ...]
 
     @property
@@ -153,7 +154,7 @@ def render(
     for pool in numbers.pools:
         lines.append(
             f"pool\t{pool.agent_id}\tattributed\t{pool.attributed}\tof\t{pool.cases}"
-            f"\tdropped_no_outcome\t{pool.dropped}"
+            f"\tknown_token_outcomes\t{pool.known}\tdropped_no_outcome\t{pool.dropped}"
             + "".join(f"\tskips_{arm}\t{count}" for arm, count in pool.skipped)
         )
     for agent in numbers.absent:
@@ -204,6 +205,7 @@ def as_dict(numbers: Numbers, audit: ReplayAudit, leak: LeakAudit, dataset: str)
                 "agent_id": pool.agent_id,
                 "cases": pool.cases,
                 "attributed": pool.attributed,
+                "known_token_outcomes": pool.known,
                 "dropped_no_outcome": pool.dropped,
                 "skips": {arm: count for arm, count in pool.skipped},
             }
@@ -242,11 +244,9 @@ def _delta(agent_id: str, report: EvalSummary) -> AgentDelta:
 
 def _pool(agent_id: str, pool: tuple[Any, ...], summary: EvalSummary, clock: datetime) -> PoolCounts:
     """A mean can only average cases that carry an excess; say how many the pool has and what it skipped."""
-    attributed = sum(
-        1
-        for case in pool
-        if as_utc(case.decided_at) <= clock and excess(case) is not None
-    )
+    held = tuple(case for case in pool if as_utc(case.decided_at) <= clock)
+    attributed = sum(1 for case in held if excess(case) is not None)
+    known = sum(1 for case in held if _known_return(case))
     skipped = tuple(
         (arm.name, int(arm.metrics.get("skip_count") or 0))
         for arm in summary.arms
@@ -254,10 +254,17 @@ def _pool(agent_id: str, pool: tuple[Any, ...], summary: EvalSummary, clock: dat
     )
     return PoolCounts(
         agent_id=agent_id,
-        cases=sum(1 for case in pool if as_utc(case.decided_at) <= clock),
+        cases=len(held),
         attributed=attributed,
+        known=known,
         skipped=skipped,
     )
+
+
+def _known_return(case: Any) -> bool:
+    """A stored outcome whose decision return came from the case's own prices, not a superseded read."""
+    attribution = getattr(getattr(case, "outcome", None), "attribution", None)
+    return attribution is not None and attribution.decision_return_pct is not None
 
 
 def _number(value: float | None) -> str:

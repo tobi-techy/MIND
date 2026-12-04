@@ -515,6 +515,23 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
         self.assertFalse(promotable({"all": [{"fact": FACT, "op": ">=", "value": -6.25}]}, LATER))
 
 
+class BlanketRefusalTests(_StoreMixin, unittest.TestCase):
+    def test_an_all_loss_book_registers_nothing_because_its_only_condition_is_blanket(self) -> None:
+        """Every considered case loses, so every derived condition fires all of them.
+
+        A blanket skip is the rule this module documents it will never propose, so
+        the search registers no candidate: nothing tried, no family to price, no
+        proposal. A later change that quietly re-registers the whole-book
+        condition fails here rather than writing the one rule it must not write.
+        """
+
+        store = self._store()
+        _record(store, _losses(MIN_EVIDENCE * 2))
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual((len(result.proposed), result.candidates_tried, result.family), (0, 0, 0))
+        self.assertEqual(result.screened, ())
+
+
 class PromotableTests(unittest.TestCase):
     def test_a_price_fact_is_never_promotable(self) -> None:
         self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, LATER))

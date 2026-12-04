@@ -9,6 +9,15 @@ tokens is the ``quote_price`` on the execution, not the case entry price.
 ``price_usd`` on a case comes only from an executed fill (``fill_price``). A
 case with no fill keeps no ``price_usd`` fact and says so in its warnings.
 
+The snapshot carries the facts the checklist reads at decision time, each stamped
+at the read it came from: mint and freeze authority from the mint account,
+``liquidity_usd`` and ``token_age_hours`` from the Jupiter price, ``pool_age_min``
+from the pool's ``pool_created_at``, ``top10_holders_pct`` from GeckoTerminal's
+holder distribution, and the pool's locked-liquidity share (``lp_locked`` only
+when all of it is locked, else ``lp_locked_pct``). A read that fails leaves its
+fact out and names the reason in the case warnings. Nothing is backfilled from a
+later read. ``Data by Coingecko API`` applies to the GeckoTerminal facts.
+
 Check-backs for a decision made now are left pending. A separate read of pool
 hour candles shows a late read using the due candle, or marking the horizon
 late when that candle is absent. It does not stamp 1h, 6h, and 24h with one
@@ -26,6 +35,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from prior.adapters.horizons import read_horizons
@@ -43,7 +53,12 @@ TOKEN_PROGRAMS = {
 }
 USER_AGENT = "prior-memecoin-record/0.1"
 QUOTE_LAMPORTS = 10_000_000
-JUPITER_GAP_SECONDS = 2.1
+HOST_GAP_SECONDS = {
+    "api.jup.ag": 2.1,
+    "api.geckoterminal.com": 2.1,
+}
+LIMIT_ATTEMPTS = 3
+LIMIT_BACKOFF_SECONDS = 20.0
 
 
 def main() -> int:
@@ -54,7 +69,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc)
     client = Http()
-    pools = trending_pools(client)
+    _, pools = trending_pools(client)
     checked: list[dict[str, Any]] = []
     accepted: dict[str, Any] | None = None
     for pool in pools:
@@ -69,7 +84,10 @@ def main() -> int:
         recorded = record_pair(args.out / "cases.sqlite", accepted, client)
     horizon_demo = None
     if accepted is not None and accepted.get("pool"):
-        horizon_demo = demonstrate_horizons(client, accepted["pool"], started)
+        try:
+            horizon_demo = demonstrate_horizons(client, accepted["pool"], started)
+        except Exception as exc:
+            horizon_demo = {"status": "unreadable", "reason": f"candle read failed: {exc.__class__.__name__}"}
     summary = {
         "started_at": started.isoformat(),
         "finished_at": datetime.now(timezone.utc).isoformat(),
@@ -81,6 +99,8 @@ def main() -> int:
         "horizon_demo": horizon_demo,
         "price_usd": None if not recorded else recorded.get("price_usd"),
         "sol_price_usd": None if not recorded else recorded.get("sol_price_usd"),
+        "fact_keys": [] if not recorded else recorded.get("fact_keys", []),
+        "fact_values": {} if not recorded else recorded.get("fact_values", {}),
         "warnings": [] if not recorded else recorded.get("warnings", []),
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
@@ -90,24 +110,35 @@ def main() -> int:
 
 class Http:
     def __init__(self) -> None:
-        self._last_jupiter = 0.0
+        self._last: dict[str, float] = {}
 
-    def get_json(self, url: str, *, jupiter: bool = False) -> tuple[datetime, Any]:
-        if jupiter:
-            wait = JUPITER_GAP_SECONDS - (time.monotonic() - self._last_jupiter)
-            if wait > 0:
-                time.sleep(wait)
-        fetched_at = datetime.now(timezone.utc)
-        request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(request, timeout=25) as response:
-                body = json.load(response)
-        except urllib.error.HTTPError as exc:
-            detail = exc.read()[:300].decode("utf-8", errors="replace")
-            raise RuntimeError(f"{exc.code} {url} {detail}") from exc
-        if jupiter:
-            self._last_jupiter = time.monotonic()
-        return fetched_at, body
+    def get_json(self, url: str) -> tuple[datetime, Any]:
+        host = urlsplit(url).hostname or ""
+        for attempt in range(LIMIT_ATTEMPTS):
+            self._pace(host)
+            fetched_at = datetime.now(timezone.utc)
+            request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+            try:
+                with urllib.request.urlopen(request, timeout=25) as response:
+                    body = json.load(response)
+            except urllib.error.HTTPError as exc:
+                detail = exc.read()[:300].decode("utf-8", errors="replace")
+                if exc.code != 429 or attempt + 1 == LIMIT_ATTEMPTS:
+                    raise RuntimeError(f"{exc.code} {url} {detail}") from exc
+                time.sleep(LIMIT_BACKOFF_SECONDS * (attempt + 1))
+                continue
+            finally:
+                self._last[host] = time.monotonic()
+            return fetched_at, body
+        raise AssertionError("unreachable: the last attempt either returned or raised")
+
+    def _pace(self, host: str) -> None:
+        gap = HOST_GAP_SECONDS.get(host)
+        if gap is None:
+            return
+        wait = gap - (time.monotonic() - self._last.get(host, 0.0))
+        if wait > 0:
+            time.sleep(wait)
 
     def rpc(self, method: str, params: list[Any]) -> tuple[datetime, Any]:
         fetched_at = datetime.now(timezone.utc)
@@ -122,8 +153,8 @@ class Http:
         return fetched_at, body
 
 
-def trending_pools(client: Http) -> list[dict[str, Any]]:
-    _, body = client.get_json(
+def trending_pools(client: Http) -> tuple[datetime, list[dict[str, Any]]]:
+    fetched_at, body = client.get_json(
         "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&include=base_token"
     )
     tokens = {
@@ -135,8 +166,8 @@ def trending_pools(client: Http) -> list[dict[str, Any]]:
     for pool in body.get("data") or []:
         base_id = ((pool.get("relationships") or {}).get("base_token") or {}).get("data", {}).get("id")
         token = tokens.get(base_id) or {}
-        rows.append({"pool": pool, "token": token})
-    return rows
+        rows.append({"pool": pool, "token": token, "as_of": fetched_at})
+    return fetched_at, rows
 
 
 def inspect_pool(client: Http, row: dict[str, Any], started: datetime) -> dict[str, Any]:
@@ -181,48 +212,54 @@ def inspect_pool(client: Http, row: dict[str, Any], started: datetime) -> dict[s
         finding["reason"] = "Jupiter price response omitted this mint; no liquidity or age invented"
         return finding
     created = _parse_time(token_price.get("createdAt"))
-    age_hours = None if created is None else (price_at - created).total_seconds() / 3600
+    finding["token_age_hours"] = None if created is None else (price_at - created).total_seconds() / 3600
+    if created is None:
+        finding["token_age_hours_reason"] = "Jupiter price response carried no createdAt"
     liquidity = token_price.get("liquidity")
-    facts = {
-        "mint_authority_active": Fact(
-            value=authority["mint_authority_active"],
-            as_of=authority_at,
-            source="solana getAccountInfo mint COption",
-        ),
-        "freeze_authority_active": Fact(
-            value=authority["freeze_authority_active"],
-            as_of=authority_at,
-            source="solana getAccountInfo mint COption",
-        ),
-        "liquidity_usd": Fact(
-            value=liquidity,
-            as_of=price_at,
-            source="https://api.jup.ag/price/v3 liquidity",
-        ),
-        "token_age_hours": Fact(
-            value=age_hours,
-            as_of=price_at,
-            source="https://api.jup.ag/price/v3 createdAt",
-        ),
-    }
-    if not isinstance(liquidity, (int, float)) or isinstance(liquidity, bool):
-        facts.pop("liquidity_usd")
-        finding["liquidity_usd"] = None
+    finding["liquidity_usd"] = liquidity if _number(liquidity) else None
+
+    pool_created = _parse_time(pool.get("pool_created_at"))
+    if pool_created is None or pool_created > row["as_of"]:
+        finding["pool_age_min_reason"] = "pool_created_at is missing or later than the read"
     else:
-        finding["liquidity_usd"] = liquidity
-    if age_hours is None:
-        facts.pop("token_age_hours")
-        finding["token_age_hours"] = None
+        finding["pool_as_of"] = row["as_of"]
+        finding["pool_age_min"] = (row["as_of"] - pool_created).total_seconds() / 60
+
+    try:
+        holders_at, holders = token_holders(client, mint)
+    except Exception as exc:
+        finding["top10_holders_pct_reason"] = f"holder read failed: {exc.__class__.__name__}"
     else:
-        finding["token_age_hours"] = age_hours
-    decision_time = max(authority_at, price_at, started)
+        if holders.get("readable") is True:
+            finding["holders_as_of"] = holders_at
+            finding["top10_holders_pct"] = holders["top10_holders_pct"]
+            finding["holders"] = holders.get("holders")
+        else:
+            finding["top10_holders_pct_reason"] = holders.get("reason") or "holder distribution unreadable"
+
+    try:
+        lp_at, lp = lp_state(client, pool.get("address"))
+    except Exception as exc:
+        finding["lp_reason"] = f"pool detail read failed: {exc.__class__.__name__}"
+    else:
+        if lp.get("readable") is True:
+            finding["lp_as_of"] = lp_at
+            for name in ("lp_locked", "lp_locked_pct"):
+                if name in lp:
+                    finding[name] = lp[name]
+        else:
+            finding["lp_reason"] = lp.get("reason") or "pool detail unreadable"
+
+    finding["authority_as_of"] = authority_at
+    finding["price_as_of"] = price_at
+    facts = _facts(finding)
+    decision_time = max([authority_at, price_at, started] + [fact.as_of for fact in facts.values()])
     context = Context(mint=mint, synthetic=False, facts=facts, decision_time=decision_time)
     without = decide(context, [])
     finding["decision"] = without.action
     finding["reason"] = without.reason
     finding["decision_time"] = decision_time
-    finding["authority_as_of"] = authority_at
-    finding["price_as_of"] = price_at
+    finding["fact_keys"] = sorted(facts)
     finding["decimals"] = token_price.get("decimals")
     finding["symbol"] = symbol
     return finding
@@ -233,7 +270,6 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
     order_at, order = client.get_json(
         "https://api.jup.ag/swap/v2/order"
         f"?inputMint={SOL_MINT}&outputMint={mint}&amount={QUOTE_LAMPORTS}",
-        jupiter=True,
     )
     order = dict(order)
     transaction = order.get("transaction")
@@ -243,16 +279,15 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
     fields = extract_jupiter(order)
     fill_price = fields.get("fill_price")
     sol_price = accepted.get("sol_price_usd")
-    facts: dict[str, Any] = {
-        "mint_authority_active": accepted["authority"]["mint_authority_active"],
-        "freeze_authority_active": accepted["authority"]["freeze_authority_active"],
-        "liquidity_usd": accepted.get("liquidity_usd"),
-        "token_age_hours": accepted.get("token_age_hours"),
-        "quote_in_amount": order.get("inAmount"),
-        "quote_out_amount": order.get("outAmount"),
-        "quote_out_usd": order.get("outUsdValue"),
-        "quote_request_id": order.get("requestId"),
-    }
+    facts: dict[str, Any] = {name: fact.value for name, fact in _facts(accepted).items()}
+    facts.update(
+        {
+            "quote_in_amount": order.get("inAmount"),
+            "quote_out_amount": order.get("outAmount"),
+            "quote_out_usd": order.get("outUsdValue"),
+            "quote_request_id": order.get("requestId"),
+        }
+    )
     warnings: list[str] = []
     if isinstance(fill_price, float):
         facts["price_usd"] = fill_price
@@ -260,6 +295,15 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
         warnings.append("no fill executed; price_usd is null until a swap fills")
     if isinstance(sol_price, (int, float)) and not isinstance(sol_price, bool):
         facts["sol_price_usd"] = sol_price
+    if "top10_holders_pct" not in facts:
+        warnings.append(f"top10_holders_pct left out: {accepted.get('top10_holders_pct_reason') or 'unreadable'}")
+    if "pool_age_min" not in facts:
+        warnings.append(f"pool_age_min left out: {accepted.get('pool_age_min_reason') or 'unreadable'}")
+    if "lp_locked" not in facts:
+        if "lp_locked_pct" in facts:
+            warnings.append(f"lp_locked left out: liquidity is {facts['lp_locked_pct']}% locked, not all of it")
+        else:
+            warnings.append(f"lp state left out: {accepted.get('lp_reason') or 'unreadable'}")
     price_note = (
         f"price_usd is the fill {fill_price}"
         if isinstance(fill_price, float)
@@ -331,6 +375,9 @@ def record_pair(path: Path, accepted: dict[str, Any], client: Http) -> dict[str,
         "decide_memories": len(memories),
         "price_usd": facts.get("price_usd"),
         "sol_price_usd": facts.get("sol_price_usd"),
+        "fact_keys": sorted(facts),
+        "fact_values": facts,
+        "fact_as_of": {name: fact.as_of.isoformat() for name, fact in _facts(accepted).items()},
         "warnings": warnings,
         "price_usd_source": "fill_price from executed swap amounts" if "price_usd" in facts else "absent",
         "sol_price_usd_source": "jupiter /price/v3" if "sol_price_usd" in facts else "absent",
@@ -467,39 +514,93 @@ def _case(
     )
 
 
-def _context(accepted: dict[str, Any], decision_time: datetime) -> Context:
-    authority_as_of = accepted.get("authority_as_of") or decision_time
-    price_as_of = accepted.get("price_as_of") or decision_time
+_FACT_READS = (
+    ("liquidity_usd", "price_as_of", "https://api.jup.ag/price/v3 liquidity"),
+    ("token_age_hours", "price_as_of", "https://api.jup.ag/price/v3 createdAt"),
+    ("pool_age_min", "pool_as_of", "geckoterminal pool_created_at"),
+    ("top10_holders_pct", "holders_as_of", "geckoterminal token info holders (Data by Coingecko API)"),
+    ("lp_locked_pct", "lp_as_of", "geckoterminal locked_liquidity_percentage (Data by Coingecko API)"),
+)
+
+
+def _facts(reading: dict[str, Any]) -> dict[str, Fact]:
+    """Every fact the checklist reads, each stamped at the read it came from.
+
+    A fact whose read failed is absent here, with its reason left in the reading.
+    """
+
+    authority = reading["authority"]
+    authority_as_of = reading.get("authority_as_of")
+    if authority_as_of is None:
+        raise ValueError("a reading needs the authority_as_of its authority came from")
     facts = {
         "mint_authority_active": Fact(
-            value=accepted["authority"]["mint_authority_active"],
+            value=authority["mint_authority_active"],
             as_of=authority_as_of,
-            source="mint account",
+            source="solana getAccountInfo mint COption",
         ),
         "freeze_authority_active": Fact(
-            value=accepted["authority"]["freeze_authority_active"],
+            value=authority["freeze_authority_active"],
             as_of=authority_as_of,
-            source="mint account",
+            source="solana getAccountInfo mint COption",
         ),
     }
-    if accepted.get("liquidity_usd") is not None:
-        facts["liquidity_usd"] = Fact(
-            value=accepted["liquidity_usd"],
-            as_of=price_as_of,
-            source="https://api.jup.ag/price/v3 liquidity",
+    for name, as_of_key, source in _FACT_READS:
+        value = reading.get(name)
+        as_of = reading.get(as_of_key)
+        if as_of is None or not _number(value):
+            continue
+        facts[name] = Fact(value=value, as_of=as_of, source=source)
+    if isinstance(reading.get("lp_locked"), bool) and reading.get("lp_as_of") is not None:
+        facts["lp_locked"] = Fact(
+            value=reading["lp_locked"],
+            as_of=reading["lp_as_of"],
+            source="geckoterminal locked_liquidity_percentage (Data by Coingecko API)",
         )
-    if accepted.get("token_age_hours") is not None:
-        facts["token_age_hours"] = Fact(
-            value=accepted["token_age_hours"],
-            as_of=price_as_of,
-            source="https://api.jup.ag/price/v3 createdAt",
-        )
+    return facts
+
+
+def _context(accepted: dict[str, Any], decision_time: datetime) -> Context:
     return Context(
         mint=accepted["mint"],
         synthetic=False,
-        facts=facts,
+        facts=_facts(accepted),
         decision_time=decision_time,
     )
+
+
+def token_holders(client: Http, mint: str) -> tuple[datetime, dict[str, Any]]:
+    fetched_at, body = client.get_json(
+        f"https://api.geckoterminal.com/api/v2/networks/solana/tokens/{mint}/info"
+    )
+    attributes = ((body.get("data") or {}).get("attributes") or {})
+    holders = attributes.get("holders") or {}
+    distribution = holders.get("distribution_percentage") or {}
+    top_10 = _float(distribution.get("top_10"))
+    if top_10 is None:
+        return fetched_at, {"readable": False, "reason": "token info carried no top_10 holder share"}
+    return fetched_at, {
+        "readable": True,
+        "top10_holders_pct": top_10,
+        "holders": holders.get("count"),
+    }
+
+
+def lp_state(client: Http, pool: Any) -> tuple[datetime, dict[str, Any]]:
+    if not isinstance(pool, str) or not pool:
+        return datetime.now(timezone.utc), {"readable": False, "reason": "trending pool had no address"}
+    fetched_at, body = client.get_json(
+        f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}"
+    )
+    attributes = ((body.get("data") or {}).get("attributes") or {})
+    locked = _float(attributes.get("locked_liquidity_percentage"))
+    if locked is None:
+        return fetched_at, {"readable": False, "reason": "pool carried no locked_liquidity_percentage"}
+    if locked >= 100:
+        return fetched_at, {"readable": True, "lp_locked": True, "lp_locked_pct": locked}
+    if locked <= 0:
+        return fetched_at, {"readable": True, "lp_locked": False, "lp_locked_pct": locked}
+    return fetched_at, {"readable": True, "lp_locked_pct": locked}
 
 
 def mint_authorities(client: Http, mint: str) -> tuple[datetime, dict[str, Any]]:
@@ -527,13 +628,14 @@ def mint_authorities(client: Http, mint: str) -> tuple[datetime, dict[str, Any]]
 
 
 def jupiter_prices(client: Http, mints: list[str]) -> tuple[datetime, dict[str, Any]]:
-    fetched_at, body = client.get_json(
-        "https://api.jup.ag/price/v3?ids=" + ",".join(mints),
-        jupiter=True,
-    )
+    fetched_at, body = client.get_json("https://api.jup.ag/price/v3?ids=" + ",".join(mints))
     if not isinstance(body, dict):
         raise RuntimeError("price response was not an object")
     return fetched_at, body
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _float(value: Any) -> float | None:

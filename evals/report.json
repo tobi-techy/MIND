@@ -11,9 +11,9 @@
     },
     {
      "cases": 36,
-     "mean_excess_when_proceed": 8.293983902761571,
+     "mean_excess_when_proceed": 33.20211747005307,
      "name": "raw_notes",
-     "skip_count": 2
+     "skip_count": 0
     },
     {
      "cases": 36,
@@ -35,26 +35,14 @@
     }
    ],
    "cases": 36,
-   "changes": [
-    {
-     "case_id": "case_replay_pred_poly_2732615",
-     "decided_at": "2026-11-23T15:17:20.431000Z",
-     "excess_pct": 1030.9278350515465,
-     "outcome": "resolved_yes"
-    },
-    {
-     "case_id": "case_replay_pred_poly_1224269",
-     "decided_at": "2026-11-26T23:40:58.558000Z",
-     "excess_pct": -117.64705882352942,
-     "outcome": "resolved_no"
-    }
-   ],
+   "changes": [],
    "delta": {
     "ci_high": 0.0,
     "ci_low": 0.0,
     "delta": 0.0,
-    "metric": "paired mean weighted excess, % per case, skip counted as 0",
-    "reason": "paired per case over the whole set, 1000 block bootstrap resamples by decision day, 95%"
+    "metric": "paired mean weighted excess, % per case, unpriced pairs dropped",
+    "reason": "paired per case over the pairs both arms took, 1000 block bootstrap resamples by decision day, 95%",
+    "unpriced_pair_count": 0
    },
    "settled": 36
   },
@@ -63,31 +51,31 @@
    "arms": [
     {
      "cases": 506,
-     "mean_excess_when_proceed": 0.07889714981293465,
+     "mean_excess_when_proceed": 0.07889714981293496,
      "name": "no_memory",
      "skip_count": 0
     },
     {
      "cases": 506,
-     "mean_excess_when_proceed": 0.07889714981293465,
+     "mean_excess_when_proceed": 0.07889714981293496,
      "name": "raw_notes",
      "skip_count": 0
     },
     {
      "cases": 506,
-     "mean_excess_when_proceed": 0.07889714981293465,
+     "mean_excess_when_proceed": 0.07889714981293496,
      "name": "rules_no_checkback",
      "skip_count": 0
     },
     {
      "cases": 506,
-     "mean_excess_when_proceed": -0.3257711117483534,
+     "mean_excess_when_proceed": -0.3257711117483533,
      "name": "prior",
      "skip_count": 393
     },
     {
      "cases": 506,
-     "mean_excess_when_proceed": 0.07889714981293465,
+     "mean_excess_when_proceed": 0.07889714981293496,
      "name": "shuffled",
      "skip_count": 0
     }
@@ -2454,16 +2442,17 @@
     }
    ],
    "delta": {
-    "ci_high": 0.52960873663347,
-    "ci_low": -0.8209383841866482,
-    "delta": -0.15164840599389104,
-    "metric": "paired mean weighted excess, % per case, skip counted as 0",
-    "reason": "paired per case over the whole set, 1000 block bootstrap resamples by decision day, 95%"
+    "ci_high": 0.5296087366334694,
+    "ci_low": -0.8209383841866493,
+    "delta": -0.15164840599389134,
+    "metric": "paired mean weighted excess, % per case, unpriced pairs dropped",
+    "reason": "paired per case over the pairs both arms took, 1000 block bootstrap resamples by decision day, 95%",
+    "unpriced_pair_count": 0
    },
    "settled": 506
   }
  ],
- "as_of": "2026-12-04T10:34:24.682943Z",
+ "as_of": "2026-12-04T12:57:01.621399Z",
  "attribution": "Data by Coingecko API",
  "audit": {
   "cases_audited": 542,

@@ -13,8 +13,8 @@ import uvicorn
 
 from console.client import ConsoleClient
 from prior.adapters.prices.coingecko import SpotPrice
-from prior.core.models import CaseOutcome, OutcomePending
-from prior.sdk import Prior
+from prior.core.models import Case, CaseOutcome, OutcomePending
+from prior.sdk import Prior, RecordError
 from prior.services.benchmark import SOL_MINT, prediction_benchmark_return, spot_benchmark_return
 from prior.services.consolidate import consolidate
 from prior.services.evals import walk_forward
@@ -24,6 +24,24 @@ from pydantic import TypeAdapter
 
 WHEN = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
 LATER = WHEN + timedelta(hours=24, seconds=30)
+
+
+class _HeldRecord:
+    """Delegates to the store, holding record_case until the test releases it."""
+
+    def __init__(self, store: Store, release: threading.Event) -> None:
+        self._store = store
+        self._release = release
+        self.entered = threading.Event()
+
+    def record_case(self, case: Case) -> Case:
+        self.entered.set()
+        if not self._release.wait(10):
+            raise AssertionError("record_case was never released")
+        return self._store.record_case(case)
+
+    def __getattr__(self, name: str):
+        return getattr(self._store, name)
 
 
 class FixedPrices:
@@ -40,6 +58,54 @@ class OnePackageTests(unittest.TestCase):
         self.assertNotIn("label", pending.model_dump())
         dumped = pending.model_dump(mode="json")
         self.assertEqual(dumped["status"], "pending")
+
+    def test_a_record_over_its_budget_is_deferred_and_still_lands(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(Path(directory.name) / "prior.db")
+        self.addCleanup(store.close)
+        _, secret = store.issue_key(
+            name="deferred",
+            env="test",
+            scopes=("record", "read"),
+            agent_id="ag_fixture",
+            synthetic=True,
+            now=WHEN,
+        )
+        release = threading.Event()
+        held = _HeldRecord(store, release)
+        base = _serve(held)
+        client = Prior(
+            api_key=secret,
+            base_url=base,
+            strict=True,
+            retry_interval_s=None,
+            record_budget_ms=50,
+            timeout_ms=2000,
+        )
+        self.addCleanup(client.close)
+        with self.assertRaises(RecordError) as caught:
+            client.record(
+                action="skip",
+                agent_id="ag_fixture",
+                synthetic=True,
+                kind="spot",
+                instrument={"chain": "solana", "mint": "fixture-mint", "symbol": "FIXTURE", "venue": "fixture"},
+                facts={"price_usd": 1.0, "sol_price_usd": 100.0},
+                seen_at=WHEN - timedelta(seconds=1),
+                decided_at=WHEN,
+                recorded_at=WHEN + timedelta(seconds=1),
+                reasoning="Synthetic fixture. Not a real token.",
+            )
+        self.assertIn("still in flight", str(caught.exception))
+        self.addCleanup(release.set)
+        self.assertTrue(held.entered.wait(5), "the write never reached the store")
+        self.assertEqual(store.cases(LATER), ())
+
+        release.set()
+        client.flush()
+        landed = store.cases(LATER)
+        self.assertEqual([item.action for item in landed], ["skip"])
 
     def test_benchmark_is_computed_not_supplied(self) -> None:
         self.assertAlmostEqual(spot_benchmark_return(100.0, 90.0), -10.0)
@@ -73,14 +139,7 @@ class OnePackageTests(unittest.TestCase):
             now=WHEN,
         )
         base = _serve(store)
-        client = Prior(
-            api_key=secret,
-            base_url=base,
-            strict=True,
-            retry_interval_s=None,
-            record_budget_ms=2000,
-            timeout_ms=2000,
-        )
+        client = Prior(api_key=secret, base_url=base, retry_interval_s=None, timeout_ms=2000)
         self.addCleanup(client.close)
         receipt = client.record(
             action="skip",
@@ -94,7 +153,9 @@ class OnePackageTests(unittest.TestCase):
             recorded_at=WHEN + timedelta(seconds=1),
             reasoning="Synthetic fixture. Not a real token.",
         )
-        self.assertTrue(receipt.accepted, receipt.error)
+        self.assertTrue(receipt.accepted or receipt.queued, receipt.error)
+        client.flush()
+        self.assertIsNotNone(store.decision_record(receipt.id))
 
         result = run_due(store, now=LATER, spot=FixedPrices())
         self.assertGreaterEqual(result.settled, 1)

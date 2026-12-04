@@ -25,4 +25,5 @@ icon: "triangle-alert"
 | `invalid_request` | A required field is missing, like a rule's evidence | No |
 | `not_found` | No such case | No |
 | `unauthorized`, `forbidden_scope` | Key missing or lacks the scope | No |
+| `quota_exceeded` | The key spent its 500 `prior_check` calls for the UTC day. Resets at 00:00 UTC | No |
 | Network errors, `5xx`, `429` | Temporary | Yes. `record` spills and retries these for you |

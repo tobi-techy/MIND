@@ -11,14 +11,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from prior.core.errors import PriorError
-from prior.core.models import Outcome
+from prior.core.models import Attribution, Outcome
+from prior.mcp import quota
 from prior.mcp.server import handle
 from prior.mcp.tools import (
+    prior_approve_rule,
+    prior_check,
     prior_get_rule,
     prior_list_cases,
+    prior_log,
     prior_propose_rule,
     prior_recall,
     prior_record_case,
+    prior_reject_rule,
+    prior_rules,
 )
 from prior.store import Store
 from tests.prior_factory import AGENT, MINT, SYMBOL, case, rule, utc
@@ -205,7 +211,18 @@ class ServerTests(unittest.TestCase):
         names = [tool["name"] for tool in listed["result"]["tools"]]
         self.assertEqual(
             names,
-            ["prior_recall", "prior_record_case", "prior_list_cases", "prior_get_rule", "prior_propose_rule"],
+            [
+                "prior_recall",
+                "prior_record_case",
+                "prior_list_cases",
+                "prior_get_rule",
+                "prior_propose_rule",
+                "prior_check",
+                "prior_log",
+                "prior_rules",
+                "prior_approve_rule",
+                "prior_reject_rule",
+            ],
         )
 
     def test_discover_names_both_eras(self) -> None:
@@ -266,6 +283,302 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(response["error"]["code"], -32022)
         self.assertIn("2026-07-28", response["error"]["data"]["supported"])
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "prior.db"
+        self.store = Store(self.path)
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.dir.cleanup()
+
+    def test_check_decides_with_a_trace_and_writes_the_case(self) -> None:
+        out = prior_check(self.store, agent_id=AGENT, trade=_trade(), as_of=T0)
+        self.assertEqual(out["decision"], "proceed")
+        self.assertTrue(out["trace_id"].startswith("tr_"))
+        self.assertEqual(out["as_of"], "2026-11-01T12:00:00Z")
+        self.assertEqual(out["fired"], [])
+        self.assertEqual(out["warnings"], [])
+        self.assertIsNone(out["checks_remaining"])
+        stored = self.store.get_case(out["case_id"], T0)
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored.agent_id, AGENT)
+        self.assertEqual(stored.trace_id, out["trace_id"])
+        self.assertEqual(stored.recalled.trace_id, out["trace_id"])
+        self.assertTrue(stored.synthetic)
+        self.assertIsNone(stored.execution)
+        listed = prior_list_cases(self.store, agent_id=AGENT, as_of=T0)
+        self.assertEqual([item.id for item in listed.items], [out["case_id"]])
+
+    def test_check_honours_a_current_skip_rule(self) -> None:
+        self.store.record_case(case("case_ev", T0))
+        self.store.record_rule(rule("rv_live", T0, ("case_ev",), handle="R-live"))
+        later = T0 + timedelta(hours=1)
+        out = prior_check(self.store, agent_id=AGENT, trade=_trade(seen_at=later), as_of=later)
+        self.assertEqual(out["decision"], "skip")
+        self.assertEqual([item["id"] for item in out["fired"]], ["rv_live"])
+        self.assertIsNone(out["size_multiplier"])
+        self.assertEqual(out["similar_cases"], [])
+
+    def test_check_cites_a_settled_loss_as_a_similar_case(self) -> None:
+        stored = prior_record_case(self.store, _case_body("case_loss"))
+        self.store.record_outcome(
+            Outcome(
+                case_id=stored.id,
+                version=1,
+                settled_at=T0 + timedelta(minutes=30),
+                label="loss",
+                known_at=T0 + timedelta(minutes=30),
+                attribution=Attribution(excess_return_pct=-3.0),
+                synthetic=True,
+            )
+        )
+        later = T0 + timedelta(hours=1)
+        out = prior_check(self.store, agent_id=AGENT, trade=_trade(seen_at=later), as_of=later)
+        self.assertEqual(out["decision"], "skip")
+        self.assertEqual(out["fired"], [])
+        self.assertEqual([item["id"] for item in out["similar_cases"]], ["case_loss"])
+        self.assertTrue(any("settled outcomes" in note for note in out["warnings"]))
+
+    def test_check_refuses_a_snapshot_after_as_of_and_writes_nothing(self) -> None:
+        with self.assertRaises(PriorError) as raised:
+            prior_check(self.store, agent_id=AGENT, trade=_trade(), as_of=T0 - timedelta(seconds=1))
+        self.assertEqual(raised.exception.type, "time_order_violation")
+        self.assertEqual(raised.exception.field, "trade.snapshot.seen_at")
+        self.assertEqual(prior_list_cases(self.store, agent_id=AGENT, as_of=T0 + timedelta(days=1)).items, [])
+
+    def test_check_refuses_a_missing_agent(self) -> None:
+        with self.assertRaises(PriorError) as raised:
+            prior_check(self.store, agent_id="", trade=_trade(), as_of=T0)
+        self.assertEqual(raised.exception.field, "agent_id")
+
+    def test_check_warns_about_a_fact_known_after_the_cutoff(self) -> None:
+        body = _trade()
+        body["snapshot"]["facts"] = {
+            "top10_holders_pct": {"value": 80, "known_at": (T0 + timedelta(days=2)).isoformat()}
+        }
+        out = prior_check(self.store, agent_id=AGENT, trade=body, as_of=T0)
+        self.assertEqual(out["decision"], "proceed")
+        self.assertEqual(len(out["warnings"]), 1)
+        self.assertIn("top10_holders_pct", out["warnings"][0])
+
+    def test_check_takes_the_key_as_the_agent_and_counts_the_day(self) -> None:
+        key, _ = self.store.issue_key(
+            name="check",
+            env="test",
+            scopes=("read", "recall", "record"),
+            agent_id=AGENT,
+            synthetic=True,
+            now=T0,
+        )
+        first = prior_check(self.store, agent_id=AGENT, trade=_trade(), as_of=T0, key=key)
+        self.assertEqual(first["checks_remaining"], quota.FREE_TIER_CHECKS - 1)
+        self.store.record_api_call(
+            key_id=key.id,
+            agent_id=AGENT,
+            method="POST",
+            path=quota.CHECK_PATH,
+            status=200,
+            now=_now(),
+        )
+        second = prior_check(self.store, agent_id=AGENT, trade=_trade(), as_of=T0, key=key)
+        self.assertEqual(second["checks_remaining"], quota.FREE_TIER_CHECKS - 2)
+
+
+class LogTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "prior.db"
+        self.store = Store(self.path)
+        self.case_id = prior_check(self.store, agent_id=AGENT, trade=_trade(), as_of=T0)["case_id"]
+        self.trace_id = self.store.get_case(self.case_id, T0).trace_id
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.dir.cleanup()
+
+    def test_log_appends_versions_and_returns_the_case_trace(self) -> None:
+        first = prior_log(self.store, agent_id=AGENT, case_id=self.case_id, execution={"status": "filled"})
+        self.assertEqual(first, {"case_id": self.case_id, "version": 1, "status": "filled", "trace_id": self.trace_id})
+        second = prior_log(
+            self.store,
+            agent_id=AGENT,
+            case_id=self.case_id,
+            execution={
+                "status": "partial",
+                "fills": [{"qty": 1.0, "price": 2.0, "at": T0.isoformat()}],
+                "filled_pct": 0.5,
+                "recorded_by": "fixture",
+            },
+        )
+        self.assertEqual(second["version"], 2)
+        stored = self.store.get_case(self.case_id, _now())
+        self.assertEqual(stored.execution.version, 2)
+        self.assertEqual(stored.execution.status, "partial")
+        self.assertEqual(len(stored.execution.fills), 1)
+
+    def test_log_refuses_another_agent_and_an_unknown_case(self) -> None:
+        with self.assertRaises(PriorError) as other:
+            prior_log(self.store, agent_id="ag_other", case_id=self.case_id, execution={"status": "filled"})
+        self.assertEqual(other.exception.type, "not_found")
+        with self.assertRaises(PriorError) as missing:
+            prior_log(self.store, agent_id=AGENT, case_id="case_nope", execution={"status": "filled"})
+        self.assertEqual(missing.exception.field, "case_id")
+
+    def test_log_refuses_a_bad_execution(self) -> None:
+        with self.assertRaises(PriorError) as raised:
+            prior_log(self.store, agent_id=AGENT, case_id=self.case_id, execution={"status": "maybe"})
+        self.assertEqual(raised.exception.type, "invalid_request")
+        self.assertIsNone(self.store.get_case(self.case_id, T0).execution)
+
+
+class RuleWriteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "prior.db"
+        self.store = Store(self.path)
+        self.store.record_case(case("case_ev", T0))
+        self.proposed = prior_propose_rule(self.store, _proposal("R-mcp", ("case_ev",)))
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.dir.cleanup()
+
+    def test_rules_lists_by_handle_and_pages(self) -> None:
+        second = prior_propose_rule(self.store, _proposal("R-alpha", ("case_ev",)))
+        listed = prior_rules(self.store, agent_id=AGENT, as_of=T0 + timedelta(hours=2), limit=1)
+        self.assertEqual(listed["next_cursor"], listed["items"][0]["id"])
+        self.assertEqual([item["handle"] for item in listed["items"]], ["R-alpha"])
+        rest = prior_rules(
+            self.store,
+            agent_id=AGENT,
+            as_of=T0 + timedelta(hours=2),
+            limit=1,
+            cursor=listed["next_cursor"],
+        )
+        self.assertEqual([item["id"] for item in rest["items"]], [self.proposed.id])
+        self.assertEqual([item["handle"] for item in rest["items"]], ["R-mcp"])
+        self.assertIsNone(rest["next_cursor"])
+        self.assertEqual(second.handle, "R-alpha")
+
+    def test_rules_defaults_to_now_and_hides_another_agent(self) -> None:
+        listed = prior_rules(self.store, agent_id=AGENT)
+        self.assertEqual([item["id"] for item in listed["items"]], [self.proposed.id])
+        self.assertEqual(prior_rules(self.store, agent_id="ag_other")["items"], [])
+
+    def test_rules_hides_a_version_known_after_the_cutoff(self) -> None:
+        listed = prior_rules(self.store, agent_id=AGENT, as_of=T0)
+        self.assertEqual(listed["items"], [])
+
+    def test_approve_promotes_the_newest_proposal(self) -> None:
+        out = prior_approve_rule(self.store, agent_id=AGENT, rule_id="R-mcp")
+        self.assertEqual(out["change"], "replaced")
+        self.assertEqual(out["rule"]["status"], "current")
+        self.assertEqual(out["rule"]["version"], 2)
+        self.assertEqual(out["replaced"], [self.proposed.id])
+        self.assertEqual(out["rule"]["rule_id"], self.proposed.rule_id)
+        looked = prior_get_rule(self.store, agent_id=AGENT, rule_id="R-mcp", as_of=_now())
+        self.assertEqual(looked.current_id, out["rule"]["id"])
+
+    def test_approve_requires_a_rule_and_refuses_a_second_approval(self) -> None:
+        with self.assertRaises(PriorError) as missing:
+            prior_approve_rule(self.store, agent_id=AGENT, rule_id="R-nope")
+        self.assertEqual(missing.exception.type, "not_found")
+        prior_approve_rule(self.store, agent_id=AGENT, rule_id="R-mcp")
+        with self.assertRaises(PriorError) as again:
+            prior_approve_rule(self.store, agent_id=AGENT, rule_id="R-mcp")
+        self.assertEqual(again.exception.type, "conflict")
+
+    def test_reject_marks_a_proposal_revoked(self) -> None:
+        out = prior_reject_rule(self.store, agent_id=AGENT, rule_id="R-mcp")
+        self.assertEqual(out["change"], "revoked")
+        self.assertEqual(out["rule"]["status"], "proposed")
+        with self.assertRaises(PriorError) as approved:
+            prior_approve_rule(self.store, agent_id=AGENT, rule_id="R-mcp")
+        self.assertEqual(approved.exception.type, "conflict")
+        with self.assertRaises(PriorError) as rejected:
+            prior_reject_rule(self.store, agent_id=AGENT, rule_id="R-mcp")
+        self.assertEqual(rejected.exception.type, "conflict")
+        recalled = prior_recall(
+            self.store,
+            agent_id=AGENT,
+            snapshot={"seen_at": (T0 + timedelta(hours=2)).isoformat(), "facts": {"top10_holders_pct": 80}},
+            as_of=T0 + timedelta(hours=2),
+        )
+        self.assertEqual(recalled.decision_hint, "proceed")
+        self.assertEqual(recalled.retrieved, ())
+
+
+class QuotaTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / "prior.db"
+        self.store = Store(self.path)
+        self.key, _ = self.store.issue_key(
+            name="quota",
+            env="test",
+            scopes=("read", "recall", "record"),
+            agent_id=AGENT,
+            synthetic=True,
+            now=T0,
+        )
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.dir.cleanup()
+
+    def test_spent_counts_successful_checks_of_this_key_today(self) -> None:
+        self._call(status=200)
+        self._call(status=400)
+        self._call(status=200, path="/mcp/prior_log")
+        self._call(status=200, when=_now() - timedelta(days=1))
+        now = _now() + timedelta(seconds=1)
+        self.assertEqual(quota.spent(self.store, key_id=self.key.id, now=now), 1)
+
+    def test_enforce_refuses_the_check_after_the_tier_is_spent(self) -> None:
+        for _ in range(quota.FREE_TIER_CHECKS):
+            self._call(status=200, when=_now())
+        with self.assertRaises(PriorError) as raised:
+            quota.enforce(self.store, key=self.key, now=_now() + timedelta(seconds=1))
+        self.assertEqual(raised.exception.type, "quota_exceeded")
+
+    def test_check_stops_at_the_free_tier(self) -> None:
+        for _ in range(quota.FREE_TIER_CHECKS):
+            self._call(status=200, when=_now())
+        with self.assertRaises(PriorError) as raised:
+            prior_check(self.store, agent_id=AGENT, trade=_trade(), as_of=T0, key=self.key)
+        self.assertEqual(raised.exception.type, "quota_exceeded")
+        self.assertEqual(prior_list_cases(self.store, agent_id=AGENT, as_of=_now()).items, [])
+
+    def _call(self, *, status: int, path: str = quota.CHECK_PATH, when=None) -> None:
+        self.store.record_api_call(
+            key_id=self.key.id,
+            agent_id=AGENT,
+            method="POST",
+            path=path,
+            status=status,
+            now=when or _now(),
+        )
+
+
+def _now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
+def _trade(*, seen_at=None) -> dict:
+    when = seen_at or T0
+    return {
+        "action": "buy",
+        "instrument": {"mint": MINT, "symbol": SYMBOL, "venue": "fixture"},
+        "snapshot": {"seen_at": when.isoformat(), "facts": {"top10_holders_pct": 80}},
+        "reasoning": "Synthetic fixture. Not a real token.",
+        "size": {"quote_amount": 100.0},
+    }
 
 
 def _case_body(case_id: str) -> dict:

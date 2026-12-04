@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from prior.api.routes.common import error, include_routes
 from prior.core.errors import PriorError
+from prior.mcp.http import mount
 from prior.store.sqlite import Store
 
 
@@ -39,6 +40,7 @@ def create_app(store: Store) -> FastAPI:
     )
 
     include_routes(app)
+    mount(app, store)
 
     @app.api_route("/{path:path}", methods=["GET", "POST"])
     async def unknown(request: Request, path: str) -> JSONResponse:

@@ -1,21 +1,119 @@
 ---
 title: "Prior MCP server"
-description: "The planned MCP server exposes prior_recall and prior_record_case as tools for Claude, Cursor, Codex and any MCP client."
+description: "Serve the Prior tools to Claude, Cursor, Codex and any MCP client over streamable HTTP at /mcp or over stdio."
 icon: "plug"
-tag: "Planned"
 ---
 
-<Warning>
-The Prior MCP server isn't built yet. This page describes the plan so you know what's coming.
-</Warning>
+The Prior MCP server exposes the same ten tools as the Python SDK: recall, record, check, log, rules and their writes. An agent that speaks MCP uses Prior without writing any SDK code.
 
-**In short:** an agent that speaks MCP gets two tools and can use Prior without any SDK code.
+It advises. It never signs, never sends a trade and never invents a price or an outcome.
 
-| Tool | Does |
-|---|---|
-| `prior_recall` | Same as `prior.recall`: facts in, hint and rules out, as of now |
-| `prior_record_case` | Same as `prior.record`: saves a decision as a Case |
+## Two transports, one server
 
-It will use the same API keys and scopes as the hosted API: `recall` and `record`.
+| Transport | Where | Key |
+|---|---|---|
+| Streamable HTTP | `POST https://api.prior.dev/mcp` | `Authorization: Bearer pr_test_...` or `pr_live_...` |
+| stdio | `python -m prior.mcp --db ./prior.db` | none, it reads your local database |
 
-Until then, use the Python SDK, or the [docs MCP](/agents/llms) so your agent can at least search these docs.
+Both answer the same messages. The HTTP endpoint takes `POST` only: any other method is `405` with `Allow: POST`, a notification is `202` with no body, and a `tools/call` result carries the decision in `structuredContent` and its trace in `X-Prior-Trace-Id`.
+
+Use the HTTP endpoint when several agents share one store. Use stdio when the store is a file on the same machine, where there is no key and no quota.
+
+## The ten tools
+
+| Tool | Scope | Does |
+|---|---|---|
+| `prior_check` | `recall` `record` | Call before every trade. Decides `proceed`, `skip` or `size_down`, writes the Case with its recall attached |
+| `prior_log` | `record` | Call after the trade. Appends one execution version to the Case `prior_check` returned |
+| `prior_recall` | `recall` | Rules visible at `as_of`, plus whether the settled cases say skip. Reads only |
+| `prior_record_case` | `record` | Append a Case you decided yourself |
+| `prior_list_cases` | `read` | Cases one agent can see at `as_of`, paged |
+| `prior_rules` | `read` | Rule versions one agent can see at `as_of`, paged |
+| `prior_get_rule` | `read` | One rule's versions at `as_of`, and which one is current |
+| `prior_propose_rule` | `record` | Append a proposed rule version. Never promotes it |
+| `prior_approve_rule` | `record` | Promote a proposed version to current, replacing the one it replaces |
+| `prior_reject_rule` | `record` | Reject a proposed version so recall never uses it |
+
+Every read takes `as_of` and answers from what was known at that time. `prior_check` defaults its cutoff to `trade.snapshot.seen_at`, and refuses a snapshot seen after `as_of`. `prior_rules` defaults `as_of` to now.
+
+The key decides the agent. Sending an `agent_id` that belongs to another key is refused with `403 forbidden_scope`, and a key without the tool's scope is refused before the tool runs.
+
+## What the agent is told
+
+The server returns these instructions verbatim on `initialize`:
+
+> Call prior_check before every trade. Respect skip. On size_down, halve size. Call prior_log after. Prior advises; you decide. Never invent prices or outcomes.
+
+## Quota
+
+The hosted endpoint allows 500 `prior_check` calls per key per UTC day. The 501st is refused with HTTP `429` and a `quota_exceeded` error, the refusal is ledgered, and `checks_remaining` on every earlier result counts down to it. Failed checks spend nothing. stdio has no quota.
+
+## Errors
+
+A refusal before the tool runs is an HTTP status with the same envelope the REST API uses:
+
+```json
+{"error": {"type": "forbidden_scope", "message": "this key lacks the recall scope", "field": null}}
+```
+
+`401` for a missing or revoked key, `403` for another agent or a missing scope, `405` for a non-POST method, `429` for a spent day, `400` for bad JSON or an unknown method. A tool that rejects its own arguments answers `200` with `isError: true` and a typed error inside `structuredContent`, so a client can read the `field` and correct it without a transport retry.
+
+## Connect a client
+
+Claude Code, Cursor and Codex point at the hosted endpoint. Replace `pr_test_...` with your key; a well-formed key the store has never seen is adopted as its own agent on first use, so there is no separate signup step. Claude Desktop launches a local process instead, so its block runs the stdio server against a database on your disk, with no key and no quota.
+
+```json Claude Desktop (claude_desktop_config.json)
+{
+  "mcpServers": {
+    "prior": {
+      "command": "prior-mcp",
+      "args": ["--db", "/Users/you/prior.db"]
+    }
+  }
+}
+```
+
+```bash Claude Code
+claude mcp add --transport http prior https://api.prior.dev/mcp \
+  --header "Authorization: Bearer pr_test_..."
+```
+
+```json Cursor (.cursor/mcp.json)
+{
+  "mcpServers": {
+    "prior": {
+      "url": "https://api.prior.dev/mcp",
+      "headers": {"Authorization": "Bearer pr_test_..."}
+    }
+  }
+}
+```
+
+```toml Codex (~/.codex/config.toml)
+[mcp_servers.prior]
+url = "https://api.prior.dev/mcp"
+bearer_token_env_var = "PRIOR_KEY"
+```
+
+Keep the key out of a committed file. Read it from the environment your client already starts with, and never put it in `facts` or `reasoning`: the server refuses any value that looks like a `pr_` key.
+
+## Local, without a server
+
+The SDK is the shortest path when your agent is Python and shares the process:
+
+```python
+from datetime import datetime, timezone
+
+import prior
+
+when = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+pri = prior.Prior.local("prior.db")
+decision = pri.recall(
+    snapshot=prior.Snapshot(seen_at=when, facts={"top10_holders_pct": 72.0}),
+    cutoff=when,
+    agent_id="ag_me",
+)
+print(decision.decision_hint, decision.trace_id)
+```
+
+Same store, same deterministic policy, no HTTP. See [Quickstart](/get-started/quickstart) for the full loop.

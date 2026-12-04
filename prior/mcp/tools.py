@@ -1,9 +1,9 @@
-"""Five tools. Each one calls the store. None of them keeps a copy of it."""
+"""Ten tools. Each one calls the store. None of them keeps a copy of it."""
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Literal
+from datetime import datetime, timezone
+from typing import Any, Literal, Mapping
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -12,18 +12,24 @@ from prior import Prior
 from prior.core.errors import PriorError
 from prior.core.models import (
     Action,
+    ApiKey,
     Case,
+    Execution,
+    Fill,
     Instrument,
     Page,
     PriorModel,
     RecallResult,
+    Recalled,
+    RuleChange,
     RuleEffect,
     RuleVersion,
     Size,
     Snapshot,
     UtcDateTime,
 )
-from prior.core.time import as_utc
+from prior.core.time import as_utc, format_utc
+from prior.mcp import quota
 from prior.sdk.time import parse_cutoff
 from prior.services.consolidate import promotable
 from prior.store import Store
@@ -70,6 +76,31 @@ class _Propose(PriorModel):
     version: int = 1
     id: str | None = None
     rule_id: str | None = None
+
+
+class _Trade(PriorModel):
+    action: Action
+    instrument: Instrument
+    snapshot: Snapshot
+    decided_at: UtcDateTime | None = None
+    size: Size | None = None
+    reasoning: str | None = None
+    subject_id: str | None = None
+    kind: Literal["spot", "prediction", "perp"] = "spot"
+    env: Literal["test", "live"] | None = None
+
+
+class _Execution(PriorModel):
+    status: Literal["filled", "failed", "partial", "not_sent"]
+    fills: tuple[Fill, ...] = ()
+    filled_pct: float | None = None
+    quote_price: float | None = None
+    fill_price: float | None = None
+    slippage_pct: float | None = None
+    fees_usd: float | None = None
+    tx_sig: str | None = None
+    recorded_by: str | None = None
+    known_at: UtcDateTime | None = None
 
 
 def prior_recall(
@@ -223,12 +254,359 @@ def prior_propose_rule(store: Store, body: dict[str, Any]) -> RuleVersion:
     return store.record_rule(version)
 
 
-def call_tool(store: Store, name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
+def prior_check(
+    store: Store,
+    *,
+    agent_id: str,
+    trade: dict[str, Any],
+    as_of: datetime | str | None = None,
+    subject_id: str | None = None,
+    key: ApiKey | None = None,
+) -> dict[str, Any]:
+    if not agent_id:
+        raise PriorError("invalid_request", "agent_id is required", field="agent_id")
+    try:
+        args = _Trade.model_validate(trade)
+    except ValidationError as exc:
+        raise _invalid(exc) from exc
+    seen = args.snapshot
+    cutoff = _cutoff(as_of) if as_of is not None else as_utc(seen.seen_at)
+    if as_utc(seen.seen_at) > cutoff:
+        raise PriorError(
+            "time_order_violation",
+            "snapshot.seen_at must be at or before as_of",
+            field="trade.snapshot.seen_at",
+        )
+    now = datetime.now(timezone.utc)
+    remaining = quota.enforce(store, key=key, now=now) if key is not None else None
+    decision = prior_recall(
+        store,
+        agent_id=agent_id,
+        snapshot=seen,
+        as_of=cutoff,
+        subject_id=args.subject_id or subject_id,
+    )
+    case = Prior(store).record(
+        Case(
+            id=f"case_{uuid4().hex}",
+            agent_id=agent_id,
+            subject_id=args.subject_id or subject_id,
+            env=args.env or (key.env if key is not None else "test"),
+            kind=args.kind,
+            action=args.action,
+            instrument=args.instrument,
+            decided_at=as_utc(args.decided_at) if args.decided_at is not None else cutoff,
+            snapshot=seen,
+            reasoning=args.reasoning,
+            recorded_at=now,
+            known_at=as_utc(args.decided_at) if args.decided_at is not None else cutoff,
+            inputs=(),
+            synthetic=True if key is None else key.synthetic,
+            size=args.size,
+            recalled=Recalled(
+                trace_id=decision.trace_id,
+                cutoff=decision.as_of,
+                retrieved=decision.retrieved,
+                max_known_at=decision.max_known_at,
+            ),
+            trace_id=decision.trace_id,
+        )
+    )
+    return {
+        "decision": decision.decision_hint,
+        "size_multiplier": decision.size_multiplier,
+        "fired": [view for view in decision.rules if view.get("matched") is True],
+        "similar_cases": list(decision.similar_cases[:3]),
+        "warnings": _warnings(seen, decision.as_of, decision),
+        "trace_id": decision.trace_id,
+        "case_id": case.id,
+        "as_of": format_utc(decision.as_of),
+        "checks_remaining": remaining,
+    }
+
+
+def prior_log(
+    store: Store,
+    *,
+    agent_id: str,
+    case_id: str,
+    execution: dict[str, Any],
+) -> dict[str, Any]:
+    if not case_id:
+        raise PriorError("invalid_request", "case_id is required", field="case_id")
+    if not isinstance(execution, dict):
+        raise PriorError("invalid_request", "execution must be an object", field="execution")
+    try:
+        args = _Execution.model_validate(execution)
+    except ValidationError as exc:
+        raise _invalid(exc) from exc
+    now = datetime.now(timezone.utc)
+    known = as_utc(args.known_at) if args.known_at is not None else now
+    case = store.get_case(case_id, known)
+    if case is None or case.agent_id != agent_id:
+        raise PriorError("not_found", f"no case {case_id}", field="case_id")
+    row = Execution(
+        case_id=case.id,
+        version=(case.execution.version if case.execution is not None else 0) + 1,
+        status=args.status,
+        fills=args.fills,
+        filled_pct=args.filled_pct,
+        quote_price=args.quote_price,
+        fill_price=args.fill_price,
+        slippage_pct=args.slippage_pct,
+        fees_usd=args.fees_usd,
+        tx_sig=args.tx_sig,
+        recorded_by=args.recorded_by,
+        known_at=known,
+        synthetic=case.synthetic,
+    )
+    store.record_execution(row)
+    return {
+        "case_id": row.case_id,
+        "version": row.version,
+        "status": row.status,
+        "trace_id": case.trace_id,
+    }
+
+
+def prior_rules(
+    store: Store,
+    *,
+    agent_id: str,
+    as_of: datetime | str | None = None,
+    limit: int = _LIMIT,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    if not agent_id:
+        raise PriorError("invalid_request", "agent_id is required", field="agent_id")
+    clock = _cutoff(as_of) if as_of is not None else datetime.now(timezone.utc)
+    rows = [_rule_view(version) for version in store.memory_versions(clock) if version.agent_id == agent_id]
+    rows.sort(key=lambda row: (row["handle"].lower(), row["rule_id"], row["version"]))
+    return _page(rows, _bound(limit), cursor)
+
+
+def prior_approve_rule(store: Store, *, agent_id: str, rule_id: str) -> dict[str, Any]:
+    if not rule_id:
+        raise PriorError("invalid_request", "rule_id is required", field="rule_id")
+    now = datetime.now(timezone.utc)
+    versions = _find(_lineages(store.memory_versions(now), agent_id), rule_id)
+    if versions is None:
+        raise PriorError("not_found", f"no rule {rule_id}", field="rule_id")
+    target = _newest(versions, status="proposed")
+    if target is None:
+        if any(version.status in {"replaced", "revoked"} for version in versions):
+            raise PriorError("conflict", "a replaced or revoked version is not approved")
+        raise PriorError("invalid_request", "only a proposed version is approved", field="status")
+    old_current = _newest(versions, status="current")
+    promoted = _next_version(versions, target, now, status="current", suffix="approved")
+    store.record_rule(promoted)
+    for replaced in (old_current, target):
+        if replaced is not None:
+            store.record_rule_change(
+                RuleChange(
+                    id=f"rch_{promoted.id}_{replaced.id}",
+                    rule_version_id=replaced.id,
+                    change="replaced",
+                    at=now,
+                    known_at=now,
+                    synthetic=replaced.synthetic,
+                )
+            )
+    return {
+        "rule": _rule_view(promoted),
+        "change": "replaced",
+        "replaced": [version.id for version in (old_current, target) if version is not None],
+        "at": format_utc(now),
+    }
+
+
+def prior_reject_rule(store: Store, *, agent_id: str, rule_id: str) -> dict[str, Any]:
+    if not rule_id:
+        raise PriorError("invalid_request", "rule_id is required", field="rule_id")
+    now = datetime.now(timezone.utc)
+    versions = _find(_lineages(store.memory_versions(now), agent_id), rule_id)
+    if versions is None:
+        raise PriorError("not_found", f"no rule {rule_id}", field="rule_id")
+    target = _newest(versions, status="proposed")
+    if target is None:
+        raise PriorError("conflict", "only a proposed version is rejected")
+    store.record_rule_change(
+        RuleChange(
+            id=f"rch_{target.id}_rejected_{now.strftime('%Y%m%dT%H%M%S%f')}",
+            rule_version_id=target.id,
+            change="revoked",
+            at=now,
+            known_at=now,
+            synthetic=target.synthetic,
+        )
+    )
+    return {
+        "rule": _rule_view(target),
+        "change": "revoked",
+        "at": format_utc(now),
+    }
+
+
+def _warnings(seen: Snapshot, cutoff: datetime, decision: RecallResult) -> list[str]:
+    notes: list[str] = []
+    if decision.degraded:
+        notes.append("retrieval was degraded; this check did not see the whole store")
+    if decision.decision_hint == "skip" and not any(view.get("matched") is True for view in decision.rules):
+        notes.append("skip comes from settled outcomes that lost, not from a fired rule")
+    for name, fact in sorted(seen.facts.items()):
+        unknown = _known_after(fact, cutoff)
+        if unknown is not None:
+            notes.append(
+                f"fact {name} is only known at {format_utc(unknown)}, after as_of, so it was treated as missing"
+            )
+    return notes
+
+
+def _known_after(fact: Any, cutoff: datetime) -> datetime | None:
+    if not isinstance(fact, Mapping) or "value" not in fact or "known_at" not in fact:
+        return None
+    try:
+        known = _cutoff(fact["known_at"])
+    except PriorError:
+        return None
+    return known if known > cutoff else None
+
+
+def _rule_view(version: RuleVersion) -> dict[str, Any]:
+    return {
+        "id": version.id,
+        "rule_id": version.rule_id,
+        "handle": version.handle,
+        "agent_id": version.agent_id,
+        "subject_id": version.subject_id,
+        "kind": version.kind,
+        "version": version.version,
+        "status": version.status,
+        "text": version.text,
+        "condition": version.condition,
+        "effect": version.effect.model_dump(mode="json"),
+        "evidence": list(version.evidence),
+        "valid_from": format_utc(version.valid_from),
+        "valid_to": format_utc(version.valid_to) if version.valid_to is not None else None,
+        "known_at": format_utc(version.known_at),
+        "synthetic": version.synthetic,
+    }
+
+
+def _lineages(versions: tuple[RuleVersion, ...], agent_id: str) -> dict[str, list[RuleVersion]]:
+    lineages: dict[str, list[RuleVersion]] = {}
+    for version in versions:
+        if version.agent_id == agent_id:
+            lineages.setdefault(version.rule_id, []).append(version)
+    for stack in lineages.values():
+        stack.sort(key=lambda item: (item.version, item.known_at, item.id))
+    return lineages
+
+
+def _find(lineages: Mapping[str, list[RuleVersion]], rule_id: str) -> list[RuleVersion] | None:
+    for stack in lineages.values():
+        if any(version.id == rule_id for version in stack):
+            return stack
+        if any(version.rule_id == rule_id or version.handle == rule_id for version in stack):
+            return stack
+    return None
+
+
+def _newest(stack: list[RuleVersion], *, status: str) -> RuleVersion | None:
+    found = [version for version in stack if version.status == status]
+    if not found:
+        return None
+    return max(found, key=lambda version: (version.version, version.known_at, version.id))
+
+
+def _next_version(
+    stack: list[RuleVersion],
+    target: RuleVersion,
+    now: datetime,
+    *,
+    status: str,
+    suffix: str,
+) -> RuleVersion:
+    return RuleVersion(
+        id=f"{target.id}_{suffix}_{now.strftime('%Y%m%dT%H%M%S%f')}",
+        rule_id=target.rule_id,
+        handle=target.handle,
+        agent_id=target.agent_id,
+        subject_id=target.subject_id,
+        kind=target.kind,
+        version=max(version.version for version in stack) + 1,
+        condition=target.condition,
+        effect=target.effect,
+        text=target.text,
+        evidence=target.evidence,
+        valid_from=now,
+        valid_to=None,
+        known_at=now,
+        inputs=target.inputs or target.evidence,
+        status=status,
+        synthetic=target.synthetic,
+    )
+
+
+def _page(items: list[dict[str, Any]], window: int, cursor: str | None) -> dict[str, Any]:
+    start = 0
+    if cursor:
+        ids = [item["id"] for item in items]
+        if cursor not in ids:
+            raise PriorError("invalid_request", "cursor is not in this list", field="cursor")
+        start = ids.index(cursor) + 1
+    page = items[start : start + window]
+    return {"items": page, "next_cursor": page[-1]["id"] if len(items) > start + window else None}
+
+
+def call_tool(
+    store: Store,
+    name: str,
+    arguments: dict[str, Any] | None,
+    *,
+    key: ApiKey | None = None,
+) -> dict[str, Any]:
     if not isinstance(arguments, dict):
         raise PriorError("invalid_request", "arguments must be an object", field="arguments")
     if name not in TOOLS:
         raise PriorError("not_found", f"unknown tool {name}", field="name")
-    if name == "prior_recall":
+    if name == "prior_check":
+        result: Any = prior_check(
+            store,
+            agent_id=arguments["agent_id"],
+            trade=arguments["trade"],
+            as_of=arguments.get("as_of"),
+            subject_id=arguments.get("subject_id"),
+            key=key,
+        )
+    elif name == "prior_log":
+        result = prior_log(
+            store,
+            agent_id=arguments["agent_id"],
+            case_id=arguments["case_id"],
+            execution=arguments["execution"],
+        )
+    elif name == "prior_rules":
+        result = prior_rules(
+            store,
+            agent_id=arguments["agent_id"],
+            as_of=arguments.get("as_of"),
+            limit=arguments.get("limit", _LIMIT),
+            cursor=arguments.get("cursor"),
+        )
+    elif name == "prior_approve_rule":
+        result = prior_approve_rule(
+            store,
+            agent_id=arguments["agent_id"],
+            rule_id=arguments.get("rule_id") or arguments.get("handle") or "",
+        )
+    elif name == "prior_reject_rule":
+        result = prior_reject_rule(
+            store,
+            agent_id=arguments["agent_id"],
+            rule_id=arguments.get("rule_id") or arguments.get("handle") or "",
+        )
+    elif name == "prior_recall":
         result = prior_recall(
             store,
             agent_id=arguments["agent_id"],
@@ -262,8 +640,9 @@ def call_tool(store: Store, name: str, arguments: dict[str, Any] | None) -> dict
         )
     else:
         result = prior_propose_rule(store, arguments)
-    return result.model_dump(mode="json")
-
+    if isinstance(result, PriorModel):
+        return result.model_dump(mode="json")
+    return result
 
 def _cutoff(value: datetime | str | None) -> datetime:
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -411,6 +790,99 @@ TOOLS: dict[str, dict[str, Any]] = {
             "rule_id": _STRING,
         },
         ["agent_id", "handle", "condition", "effect", "text", "evidence", "known_at", "valid_from", "synthetic"],
+        read_only=False,
+    ),
+    "prior_check": _schema(
+        "prior_check",
+        "Check trade",
+        (
+            "Call before every trade. Reads the store at as_of, applies the deterministic policy, writes the case "
+            "with the recall attached, and returns the decision, the rules that fired, and the case id for prior_log. "
+            "as_of defaults to trade.snapshot.seen_at. Respect skip. On size_down, halve size."
+        ),
+        {
+            "agent_id": _STRING,
+            "trade": {
+                "type": "object",
+                "properties": {
+                    "action": _STRING,
+                    "instrument": _OBJECT,
+                    "snapshot": _OBJECT,
+                    "decided_at": _STRING,
+                    "size": _OBJECT,
+                    "reasoning": _STRING,
+                    "subject_id": _STRING,
+                    "kind": {"type": "string", "enum": ["spot", "prediction", "perp"]},
+                    "env": {"type": "string", "enum": ["test", "live"]},
+                },
+                "required": ["action", "instrument", "snapshot"],
+            },
+            "as_of": _STRING,
+            "subject_id": _STRING,
+        },
+        ["agent_id", "trade"],
+        read_only=False,
+    ),
+    "prior_log": _schema(
+        "prior_log",
+        "Log execution",
+        (
+            "Call after the trade. Appends one execution version to a case this agent owns and never edits the case. "
+            "Read the decision first: prior_check returns the case id."
+        ),
+        {
+            "agent_id": _STRING,
+            "case_id": _STRING,
+            "execution": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["filled", "failed", "partial", "not_sent"]},
+                    "fills": {"type": "array", "items": _OBJECT},
+                    "filled_pct": {"type": "number"},
+                    "quote_price": {"type": "number"},
+                    "fill_price": {"type": "number"},
+                    "slippage_pct": {"type": "number"},
+                    "fees_usd": {"type": "number"},
+                    "tx_sig": _STRING,
+                    "recorded_by": _STRING,
+                    "known_at": _STRING,
+                },
+                "required": ["status"],
+            },
+        },
+        ["agent_id", "case_id", "execution"],
+        read_only=False,
+    ),
+    "prior_rules": _schema(
+        "prior_rules",
+        "List rules",
+        "List the rule versions one agent can see at as_of. Read only. as_of defaults to now.",
+        {
+            "agent_id": _STRING,
+            "as_of": _STRING,
+            "limit": {"type": "integer", "minimum": 1},
+            "cursor": _STRING,
+        },
+        ["agent_id"],
+        read_only=True,
+    ),
+    "prior_approve_rule": _schema(
+        "prior_approve_rule",
+        "Approve rule",
+        (
+            "Promote a proposed rule version to current and replace the one it replaces. "
+            "A replaced or revoked version is a conflict, never approved."
+        ),
+        {"agent_id": _STRING, "rule_id": _STRING, "handle": _STRING},
+        ["agent_id"],
+        read_only=False,
+    ),
+    "prior_reject_rule": _schema(
+        "prior_reject_rule",
+        "Reject rule",
+        "Reject a proposed rule version so recall never uses it. Only a proposed version is rejected.",
+        {"agent_id": _STRING, "rule_id": _STRING, "handle": _STRING},
+        ["agent_id"],
         read_only=False,
     ),
 }

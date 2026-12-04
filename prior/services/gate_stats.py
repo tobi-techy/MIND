@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from hashlib import sha256
 from dataclasses import dataclass, replace
 from datetime import datetime
 from math import comb, floor, log10
@@ -30,6 +31,7 @@ from prior.core.time import as_utc
 MIN_EFFECTIVE = 15
 HOLDOUT_FRACTION = 0.25
 HOLDOUT_MIN_EFFECTIVE = 10
+_BUCKETS = 10_000
 FDR_Q = 0.1
 RESAMPLES = 1000
 CONFIDENCE = 0.95
@@ -123,29 +125,37 @@ def effective(cases: Iterable[Case]) -> float:
     return sum(weights(cases))
 
 
+def _in_holdout(case: Case, *, fraction: float) -> bool:
+    """Which side a case falls on: a fixed hash of its id, never its arrival.
+
+    Each case carries its own bucket, so a settled set partitions the same way
+    on every call and a case that arrives later joins a side without moving any
+    case that is already there.
+    """
+
+    digest = sha256(case.id.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") % _BUCKETS < int(fraction * _BUCKETS)
+
+
 def split(
     cases: Iterable[Case],
     *,
     holdout_fraction: float = HOLDOUT_FRACTION,
     holdout_min_effective: float = HOLDOUT_MIN_EFFECTIVE,
 ) -> tuple[tuple[Case, ...], tuple[Case, ...]]:
-    """Split on when the outcome became knowable, not on when the case ran.
+    """Split on a stable hash of the case id, one side per case for good.
 
-    The newest quarter is the holdout, the older rest is what a run may learn
-    from. A history whose recent quarter holds fewer than `holdout_min_effective`
-    samples cannot lose a quarter without starving the train side, so it trains
-    on all of it and reports no holdout rather than a fake one.
+    Membership is a function of the id alone, so the same settled cases give
+    the same `train` and `holdout` on every tick, whatever order they settled
+    in and however many times the split is taken. A holdout that carries fewer
+    than `holdout_min_effective` samples cannot be leaned on, so the split
+    reports no holdout rather than a fake one.
     """
 
     ordered = tuple(sorted(cases, key=lambda case: (_knowledge(case), case.id)))
-    if len(ordered) < 2:
-        return ordered, ()
-    holdout_size = max(1, int(len(ordered) * holdout_fraction))
-    cut = len(ordered) - holdout_size
-    if cut < 1:
-        return ordered, ()
-    train, holdout = ordered[:cut], ordered[cut:]
-    if effective(holdout) < holdout_min_effective:
+    holdout = tuple(case for case in ordered if _in_holdout(case, fraction=holdout_fraction))
+    train = tuple(case for case in ordered if not _in_holdout(case, fraction=holdout_fraction))
+    if not train or not holdout or effective(holdout) < holdout_min_effective:
         return ordered, ()
     return train, holdout
 

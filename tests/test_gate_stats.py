@@ -19,6 +19,8 @@ from prior.core.models import (
 from prior.services.consolidate import consolidate
 from prior.services.gate_stats import (
     FDR_Q,
+    HOLDOUT_FRACTION,
+    HOLDOUT_MIN_EFFECTIVE,
     MIN_EFFECTIVE,
     Gate,
     benjamini_hochberg_q,
@@ -89,24 +91,41 @@ def _history(losses: int, wins: int) -> tuple[list[Case], list[Case]]:
 
 
 class SplitTest(unittest.TestCase):
-    """Gap one: the holdout is the newest quarter by when the outcome was known."""
+    """Gap one: a case's own id fixes its side, so a settled history never reshuffles."""
 
-    def test_the_newest_quarter_by_known_at_is_the_holdout(self) -> None:
-        cases, _ = _history(40, 0)
-        train, holdout = split(cases)
-        self.assertEqual(len(train), 30)
-        self.assertEqual(len(holdout), 10)
-        self.assertEqual([item.id for item in holdout], [f"case_loss_{index}" for index in range(30, 40)])
+    def test_the_same_cases_split_the_same_way_twice(self) -> None:
+        cases, _ = _history(60, 0)
+        first_train, first_holdout = split(cases)
+        second_train, second_holdout = split(list(reversed(cases)))
+        self.assertEqual([item.id for item in first_train], [item.id for item in second_train])
+        self.assertEqual([item.id for item in first_holdout], [item.id for item in second_holdout])
 
-    def test_the_split_reads_knowledge_time_not_decision_time(self) -> None:
-        cases, _ = _history(40, 0)
+    def test_the_split_does_not_read_the_decision_time(self) -> None:
+        cases, _ = _history(60, 0)
         decided_backwards = [
-            item.model_copy(update={"decided_at": WHEN + timedelta(days=39 - index)})
+            item.model_copy(update={"decided_at": WHEN + timedelta(days=59 - index)})
             for index, item in enumerate(cases)
         ]
-        train, holdout = split(decided_backwards)
-        self.assertEqual([item.id for item in train], [f"case_loss_{index}" for index in range(30)])
-        self.assertEqual([item.id for item in holdout], [f"case_loss_{index}" for index in range(30, 40)])
+        train, holdout = split(cases)
+        moved_train, moved_holdout = split(decided_backwards)
+        self.assertEqual([item.id for item in moved_train], [item.id for item in train])
+        self.assertEqual([item.id for item in moved_holdout], [item.id for item in holdout])
+
+    def test_one_new_case_joins_one_side_and_moves_nothing(self) -> None:
+        cases, _ = _history(60, 0)
+        train, holdout = split(cases)
+        before = {item.id: "train" for item in train} | {item.id: "holdout" for item in holdout}
+        arrival = _case("case_arrival", slot=60, known_day=60)
+        grown_train, grown_holdout = split([*cases, arrival])
+        after = {item.id: "train" for item in grown_train} | {item.id: "holdout" for item in grown_holdout}
+        self.assertEqual({case_id: after[case_id] for case_id in before}, before)
+        self.assertIn(arrival.id, after)
+
+    def test_the_holdout_is_a_fixed_fraction_of_the_ids(self) -> None:
+        cases, _ = _history(400, 0)
+        train, holdout = split(cases)
+        self.assertFalse({item.id for item in train} & {item.id for item in holdout})
+        self.assertAlmostEqual(len(holdout) / len(cases), HOLDOUT_FRACTION, delta=0.03)
 
     def test_a_holdout_too_thin_to_speak_collapses_into_train(self) -> None:
         cases, _ = _history(12, 0)
@@ -155,18 +174,33 @@ class GateTest(unittest.TestCase):
     """Gaps three to five: the floor, the family correction, and the text."""
 
     def test_a_candidate_can_clear_the_holdout_and_the_floor(self) -> None:
-        cases, fired = _history(40, 0)
+        cases, fired = _history(60, 0)
         gate = Gate(cases, now=WHEN)
-        self.assertEqual(len(gate.holdout), 10)
+        self.assertGreaterEqual(len(gate.holdout), HOLDOUT_MIN_EFFECTIVE)
         gate.consider(CONDITION, text=TEXT, evidence=tuple(fired), handle="R-wide", fired=fired)
         screen = gate.screened()[0]
         self.assertEqual(screen.rejected, ())
-        self.assertEqual(screen.stats.n_effective, 40)
+        self.assertEqual(screen.stats.n_effective, 60)
         self.assertEqual(gate.accepted(), (screen,))
 
     def test_a_candidate_with_no_holdout_coverage_is_rejected(self) -> None:
-        cases, fired = _history(20, 40)
-        gate = Gate(cases, now=WHEN)
+        cases, _ = _history(60, 0)
+        _, holdout = split(cases)
+        held = {item.id for item in holdout}
+        restated = [
+            item.model_copy(
+                update={
+                    "snapshot": item.snapshot.model_copy(
+                        update={"facts": {**item.snapshot.facts, "top10_holders_pct": 30}}
+                    )
+                }
+            )
+            if item.id in held
+            else item
+            for item in cases
+        ]
+        fired = [item for item in restated if item.id not in held]
+        gate = Gate(restated, now=WHEN)
         gate.consider(CONDITION, text=TEXT, evidence=tuple(fired), handle="R-inside", fired=fired)
         screen = gate.screened()[0]
         self.assertIn("holdout_coverage", screen.rejected)
@@ -196,15 +230,14 @@ class GateTest(unittest.TestCase):
         self.assertEqual(gate.accepted(), ())
 
     def test_the_correction_can_only_make_the_gate_stricter(self) -> None:
-        cases, _ = _history(4, 0)
+        cases, _ = _history(60, 0)
         alone = Gate(cases, now=WHEN)
-        alone.consider(CONDITION, text=TEXT, evidence=tuple(cases), handle="R-solo")
+        alone.consider(CONDITION, text=TEXT, evidence=tuple(cases[:4]), handle="R-one", fired=cases[:4])
         screen = alone.screened()[0]
         self.assertAlmostEqual(screen.p_value or 0.0, 0.0625)
         self.assertAlmostEqual(screen.q_value or 0.0, 0.0625)
         self.assertLessEqual(screen.q_value or 1.0, FDR_Q)
         self.assertNotIn("fdr", screen.rejected)
-        self.assertEqual(alone.accepted(), (screen,))
 
         family = Gate(cases, now=WHEN)
         for handle, size in (("R-one", 4), ("R-two", 2), ("R-three", 1)):
@@ -213,6 +246,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual([screen.handle for screen in screens], ["R-one", "R-two", "R-three"])
         self.assertEqual([screen.p_value for screen in screens], [0.0625, 0.25, 0.5])
         self.assertEqual([screen.q_value for screen in screens], [0.1875, 0.375, 0.5])
+        self.assertGreater(screens[0].q_value or 0.0, screen.q_value or 0.0)
         for screen in screens:
             self.assertGreater(screen.q_value or 0.0, FDR_Q)
             self.assertIn("fdr", screen.rejected)

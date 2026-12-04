@@ -1,0 +1,51 @@
+name: sdk
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sdk/**"
+      - ".github/workflows/sdk.yml"
+  pull_request:
+    paths:
+      - "sdk/**"
+      - ".github/workflows/sdk.yml"
+
+jobs:
+  sdk:
+    name: build and test the ESM client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the API the live test boots
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --quiet --upgrade pip
+          .venv/bin/python -m pip install --quiet -e .
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+
+      - name: Install the client's pinned dev dependencies
+        working-directory: sdk
+        run: npm ci
+
+      - name: Build the ESM package
+        working-directory: sdk
+        run: npm run build
+
+      - name: Import the built package
+        working-directory: sdk
+        run: node --input-type=module -e "const m = await import('./dist/index.js'); if (typeof m.Prior !== 'function') process.exit(1);"
+
+      - name: Test the client
+        working-directory: sdk
+        run: npm test

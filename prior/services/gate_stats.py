@@ -294,8 +294,12 @@ class Gate:
 
         An observation is a non-skip case with a known excess. A skip carries
         the benchmark's return into the ledger rather than an observation of
-        the rule, so a skip can neither induce a proposal nor help one pass its
-        gate, and it neither pads the sample nor reaches the interval.
+        the rule, so on the discovery path a skip can neither induce a proposal
+        nor help one pass its gate, and it neither pads the sample nor reaches
+        the interval. A loosening is judged on the skips its own rule fired on,
+        the record that made it too cautious; that path stays outside the
+        interval gate and out of the family, so its screen carries the rule's
+        skip statistics rather than observations of it.
         """
 
         if self._screens is not None:
@@ -370,6 +374,8 @@ class Gate:
                 rejected.append("interval")
             if self.holdout and found.n_effective < self.min_effective:
                 rejected.append("n_effective")
+            if in_holdout is not None and in_holdout.mean_edge is None:
+                rejected.append("holdout_coverage")
             if (
                 in_holdout is not None
                 and in_holdout.mean_edge is not None
@@ -517,7 +523,9 @@ _WORD_OPS = {
     "at least": ">=",
     "at most": "<=",
     "more than": ">",
+    "greater than": ">",
     "less than": "<",
+    "fewer than": "<",
     "above": ">",
     "below": "<",
     "over": ">",
@@ -526,11 +534,12 @@ _WORD_OPS = {
     "equal to": "==",
 }
 _SYMBOLIC_CLAIM = re.compile(
-    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<value>-?\d+(?:\.\d+)?)",
+    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?:(?:is|are|was|were)\s+)?(?P<op>>=|<=|==|!=|>|<)"
+    r"\s*(?P<value>-?\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 _WORD_CLAIM = re.compile(
-    r"\b(?P<fact>[a-z][a-z0-9_]*)\s+(?P<op>"
+    r"\b(?P<fact>[a-z][a-z0-9_]*)\s*(?:(?:is|are|was|were)\s+)?(?P<op>"
     + "|".join(sorted(_WORD_OPS, key=len, reverse=True))
     + r")\s+(?P<value>-?\d+(?:\.\d+)?)",
     re.IGNORECASE,

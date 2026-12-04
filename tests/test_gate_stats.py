@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from datetime import timedelta
+from pathlib import Path
 
-from prior.core.models import Attribution, Case, Outcome
+from prior.core.models import (
+    Attribution,
+    Case,
+    Outcome,
+    Recalled,
+    RetrievedItem,
+    RuleEffect,
+    RuleVersion,
+)
+from prior.services.consolidate import consolidate
 from prior.services.gate_stats import (
     FDR_Q,
     MIN_EFFECTIVE,
@@ -15,7 +26,8 @@ from prior.services.gate_stats import (
     stats,
     text_contradicts,
 )
-from tests.prior_factory import case, utc
+from prior.store.sqlite import Store
+from tests.prior_factory import AGENT, case, utc
 
 WHEN = utc(2026, 11, 1, 12, 0, 0)
 CONDITION = {"all": [{"fact": "top10_holders_pct", "op": ">=", "value": 70}]}
@@ -40,6 +52,7 @@ def _settled(item: Case, *, excess: float, known_day: int, label: str = "loss", 
             benchmark="SOL",
             benchmark_return_pct=-1,
             excess_return_pct=excess,
+            decision_return_pct=excess,
             decision_quality=excess / 100,
             luck_flag=luck,
         ),
@@ -142,14 +155,22 @@ class GateTest(unittest.TestCase):
     """Gaps three to five: the floor, the family correction, and the text."""
 
     def test_a_candidate_can_clear_the_holdout_and_the_floor(self) -> None:
-        cases, fired = _history(20, 40)
+        cases, fired = _history(40, 0)
         gate = Gate(cases, now=WHEN)
-        self.assertEqual(len(gate.holdout), 15)
+        self.assertEqual(len(gate.holdout), 10)
         gate.consider(CONDITION, text=TEXT, evidence=tuple(fired), handle="R-wide", fired=fired)
         screen = gate.screened()[0]
         self.assertEqual(screen.rejected, ())
-        self.assertGreaterEqual(screen.stats.n_effective, MIN_EFFECTIVE)
+        self.assertEqual(screen.stats.n_effective, 40)
         self.assertEqual(gate.accepted(), (screen,))
+
+    def test_a_candidate_with_no_holdout_coverage_is_rejected(self) -> None:
+        cases, fired = _history(20, 40)
+        gate = Gate(cases, now=WHEN)
+        gate.consider(CONDITION, text=TEXT, evidence=tuple(fired), handle="R-inside", fired=fired)
+        screen = gate.screened()[0]
+        self.assertIn("holdout_coverage", screen.rejected)
+        self.assertEqual(gate.accepted(), ())
 
     def test_fewer_than_fifteen_effective_samples_is_rejected(self) -> None:
         cases, _ = _history(20, 40)
@@ -212,8 +233,18 @@ class GateTest(unittest.TestCase):
     def test_text_that_restates_the_condition_passes(self) -> None:
         self.assertFalse(text_contradicts(TEXT, CONDITION))
         self.assertFalse(text_contradicts("skip when top10_holders_pct at least 70", CONDITION))
+        self.assertFalse(text_contradicts("skip when top10_holders_pct is at least 70", CONDITION))
+        self.assertFalse(text_contradicts("skip when top10_holders_pct is >= 70", CONDITION))
         self.assertFalse(text_contradicts("injected", CONDITION))
         self.assertFalse(text_contradicts("skip when top10_holders_pct is high", CONDITION))
+
+    def test_a_copula_does_not_hide_a_stated_threshold(self) -> None:
+        self.assertFalse(text_contradicts("skip when top10_holders_pct is at least 70", CONDITION))
+        self.assertTrue(text_contradicts("skip when top10_holders_pct is >= 90", CONDITION))
+        self.assertTrue(text_contradicts("skip when top10_holders_pct is at least 69.5", CONDITION))
+        self.assertTrue(text_contradicts("skip when top10_holders_pct is greater than 80", CONDITION))
+        self.assertTrue(text_contradicts("skip when top10_holders_pct>=90", CONDITION))
+        self.assertFalse(text_contradicts("skip when top10_holders_pct>=70", CONDITION))
 
     def test_text_that_states_another_threshold_is_rejected(self) -> None:
         self.assertTrue(text_contradicts("skip when top10_holders_pct >= 90", CONDITION))
@@ -242,6 +273,181 @@ class CorrectionTest(unittest.TestCase):
         self.assertEqual(benjamini_hochberg_q([0.0625]), [0.0625])
         self.assertEqual(benjamini_hochberg_q([0.0625, 0.5, 0.5]), [0.1875, 0.5, 0.5])
         self.assertEqual(benjamini_hochberg_q([0.5, 0.0625, 0.5]), [0.5, 0.1875, 0.5])
+
+
+class LooseningPopulationTest(unittest.TestCase):
+    """A loosening's p-value counts its own rule's record, not the run's misses."""
+
+    def _store(self) -> Store:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(Path(directory.name) / "prior.db")
+        self.addCleanup(store.close)
+        return store
+
+    def _too_cautious_rule(self, store: Store, rule_id: str, fact: str, value: float) -> RuleVersion:
+        seed = case(f"case_seed_{rule_id}", WHEN, facts={fact: value})
+        store.record_case(seed)
+        version = RuleVersion(
+            id=rule_id,
+            rule_id=rule_id,
+            handle=f"R-{rule_id}",
+            agent_id=AGENT,
+            condition={"all": [{"fact": fact, "op": ">=", "value": value}]},
+            effect=RuleEffect(type="skip"),
+            text="Synthetic skip rule.",
+            evidence=(seed.id,),
+            valid_from=WHEN,
+            known_at=WHEN,
+            status="current",
+            synthetic=True,
+        )
+        store.record_rule(version)
+        return version
+
+    def _miss(self, store: Store, rule: RuleVersion, index: int, facts: dict) -> None:
+        case_id = f"case_miss_{rule.id}_{index}"
+        when = WHEN + timedelta(days=1 + index)
+        recalled = Recalled(
+            trace_id="tr_fixture",
+            cutoff=when,
+            retrieved=(RetrievedItem(type="rule", id=rule.id, known_at=WHEN, matched=True),),
+            max_known_at=WHEN,
+        )
+        item = case(case_id, when, facts=facts, action="skip", recalled=recalled)
+        settled = Outcome(
+            case_id=case_id,
+            version=1,
+            settled_at=when + timedelta(hours=2),
+            settled_by="manual",
+            label="runner_missed",
+            known_at=when + timedelta(hours=2),
+            attribution=Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=-1,
+                excess_return_pct=-5.0,
+                decision_return_pct=-5.0,
+                decision_quality=-0.05,
+            ),
+            synthetic=True,
+            inputs=(case_id,),
+            status="settled",
+        )
+        store.record_case(item)
+        store.record_outcome(settled)
+
+    def test_each_loosening_is_priced_on_its_own_rule_s_record(self) -> None:
+        store = self._store()
+        first = self._too_cautious_rule(store, "rv_a", "top10_holders_pct", 40)
+        second = self._too_cautious_rule(store, "rv_b", "liquidity_usd", 3000)
+        for index in range(5):
+            self._miss(store, first, index, {"top10_holders_pct": 70, "price_usd": 1})
+            self._miss(store, second, index, {"liquidity_usd": 20000, "price_usd": 1})
+        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        loosenings = [screen for screen in result.screened if screen.handle.endswith("-loose")]
+        self.assertEqual(sorted(screen.handle for screen in loosenings), ["R-rv_a-loose", "R-rv_b-loose"])
+        for screen in loosenings:
+            self.assertEqual(screen.stats.n, 5)
+            self.assertAlmostEqual(screen.p_value, 0.03125)
+
+    def test_each_loosening_records_only_its_own_rule_s_evidence(self) -> None:
+        store = self._store()
+        first = self._too_cautious_rule(store, "rv_a", "top10_holders_pct", 40)
+        second = self._too_cautious_rule(store, "rv_b", "liquidity_usd", 3000)
+        for index in range(5):
+            self._miss(store, first, index, {"top10_holders_pct": 70, "price_usd": 1})
+            self._miss(store, second, index, {"liquidity_usd": 20000, "price_usd": 1})
+        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        loosened = {screen.handle: screen for screen in result.screened if screen.handle.endswith("-loose")}
+        self.assertEqual(sorted(loosened), ["R-rv_a-loose", "R-rv_b-loose"])
+        for rule, handle in ((first, "R-rv_a-loose"), (second, "R-rv_b-loose")):
+            own = {f"case_miss_{rule.id}_{index}" for index in range(5)}
+            screen = loosened[handle]
+            self.assertEqual({item.id for item in screen.evidence}, own)
+            self.assertEqual(len(screen.evidence), screen.stats.n)
+
+
+class ConditionSelectionTest(unittest.TestCase):
+    """The fact a run learns is chosen on the cases it is not validated on."""
+
+    def _store(self) -> Store:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(Path(directory.name) / "prior.db")
+        self.addCleanup(store.close)
+        return store
+
+    def _loss(self, store: Store, case_id: str, day: int, facts: dict) -> None:
+        when = WHEN + timedelta(days=day)
+        item = case(case_id, when, facts=facts)
+        settled = Outcome(
+            case_id=case_id,
+            version=1,
+            settled_at=when + timedelta(hours=2),
+            settled_by="manual",
+            label="loss",
+            known_at=when + timedelta(hours=2),
+            attribution=Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=-1,
+                excess_return_pct=-5.0,
+                decision_return_pct=-5.0,
+                decision_quality=-0.05,
+            ),
+            synthetic=True,
+            inputs=(case_id,),
+            status="settled",
+        )
+        store.record_case(item)
+        store.record_outcome(settled)
+
+    def test_the_holdout_cannot_pick_the_fact(self) -> None:
+        store = self._store()
+        for index in range(30):
+            trained = {"top10_holders_pct": 70, "holder_count": 500, "fdv_usd": 10.0 ** (3 + index), "price_usd": 1}
+            self._loss(store, f"case_train_{index}", index, trained)
+        for index in range(10):
+            held = {"top10_holders_pct": 30, "holder_count": 500, "fdv_usd": 10.0 ** (40 + index), "price_usd": 1}
+            self._loss(store, f"case_held_{index}", 30 + index // 3, held)
+        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        self.assertNotEqual(result.screened[0].condition["all"][0]["fact"], "top10_holders_pct")
+
+    def _skip(self, store: Store, case_id: str, day: int, facts: dict) -> None:
+        when = WHEN + timedelta(days=day)
+        item = case(case_id, when, facts=facts, action="skip")
+        settled = Outcome(
+            case_id=case_id,
+            version=1,
+            settled_at=when + timedelta(hours=2),
+            settled_by="manual",
+            label="runner_missed",
+            known_at=when + timedelta(hours=2),
+            attribution=Attribution(
+                benchmark="SOL",
+                benchmark_return_pct=-1,
+                excess_return_pct=-5.0,
+                decision_return_pct=-5.0,
+                decision_quality=-0.05,
+            ),
+            synthetic=True,
+            inputs=(case_id,),
+            status="settled",
+        )
+        store.record_case(item)
+        store.record_outcome(settled)
+
+    def test_the_skips_cannot_pick_the_fact(self) -> None:
+        store = self._store()
+        for index in range(8):
+            self._loss(store, f"case_loss_{index}", index, {"alpha_pct": 80, "beta_pct": 60, "price_usd": 1})
+        for index in range(3):
+            self._loss(store, f"case_other_{index}", 8 + index, {"alpha_pct": 40, "beta_pct": 60, "price_usd": 1})
+        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        self.assertEqual(result.screened[0].condition["all"][0]["fact"], "alpha_pct")
+        for index in range(5):
+            self._skip(store, f"case_skip_{index}", 11 + index, {"alpha_pct": 80, "beta_pct": 20, "price_usd": 1})
+        result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
+        self.assertEqual(result.screened[0].condition["all"][0]["fact"], "alpha_pct")
 
 
 if __name__ == "__main__":

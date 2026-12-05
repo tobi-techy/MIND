@@ -25,6 +25,7 @@ CACHE_SECONDS = 60
 def get_whoami(ctx: Context) -> JSONResponse:
     key = ctx.key
     agent = ctx.store.agent(key.agent_id)
+    account = None if agent is None or agent.account_id is None else ctx.store.account(agent.account_id)
     cases, first_case_at, last_case_at = ctx.store.agent_case_stats(key.agent_id)
     entry = plan_entry()
     plan = None if entry is None else {"id": entry["id"], "name": entry["name"]}
@@ -49,6 +50,9 @@ def get_whoami(ctx: Context) -> JSONResponse:
                 "name": None if agent is None else agent.owner_name,
                 "email": None if agent is None else agent.owner_email,
             },
+            "account": None
+            if account is None
+            else {"id": account.id, "email": account.email, "name": account.name},
             "plan": plan,
             "server": {"version": VERSION, "as_of": format_utc(datetime.now(timezone.utc))},
         },

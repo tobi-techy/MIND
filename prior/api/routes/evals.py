@@ -78,7 +78,7 @@ def latest_eval(ctx: Context) -> JSONResponse:
 
 def show_eval(ctx: Context, eval_id: str) -> JSONResponse:
     report = ctx.store.eval_report(eval_id)
-    if report is not None:
+    if report is not None and report.dataset in {None, ctx.agent_id}:
         return JSONResponse(report.model_dump(mode="json"))
     live = RUNS.live(ctx.agent_id)
     if live is not None and live.id == eval_id:

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 from prior.api.routes.common import Context
@@ -19,7 +22,9 @@ from prior.services.worker import (
     DISTILL_INTERVAL,
     Stages,
     coingecko_stage,
+    demo_live_stage,
     distill_stage,
+    shipped_cohort,
     run_once,
     watch,
 )
@@ -177,6 +182,35 @@ class StageTests(unittest.TestCase):
         with self.assertRaises(PriorError) as caught:
             coingecko_stage(environ={})
         self.assertEqual(caught.exception.field, "COINGECKO_API_KEY")
+
+    def test_the_live_stage_quotes_the_cohort_the_checkout_ships(self) -> None:
+        loop = importlib.import_module("scripts.demo.loop")
+        shipped = Path(loop.__file__).resolve().parent / "cohort.json"
+        self.assertTrue(shipped.is_file(), "the demo cohort ships with the checkout")
+
+        with patch.dict(os.environ, {loop.COHORT_ENV: ""}):
+            self.assertEqual(shipped_cohort(loop), shipped)
+        with patch.dict(os.environ, {loop.COHORT_ENV: "/tmp/other.json"}):
+            self.assertIsNone(shipped_cohort(loop))
+
+    def test_the_live_stage_hands_the_tick_its_cohort(self) -> None:
+        loop = importlib.import_module("scripts.demo.loop")
+        seen: dict[str, Any] = {}
+
+        def fake_run_tick(db_path, *, transport, mcp_url=None, cohort=None):
+            seen.update(db_path=db_path, transport=transport, cohort=cohort)
+            return SimpleNamespace(run="ran")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(str(Path(tmp) / "live.db"))
+            self.addCleanup(store.close)
+            with patch.dict(os.environ, {loop.COHORT_ENV: ""}), patch.object(loop, "run_tick", fake_run_tick):
+                stage = demo_live_stage(db_path=Path(tmp) / "live.db")
+                self.assertEqual(stage(store, T0), "ran")
+            self.assertEqual(seen["db_path"], Path(tmp) / "live.db")
+
+        self.assertEqual(seen["cohort"], Path(loop.__file__).resolve().parent / "cohort.json")
+        self.assertEqual(seen["transport"], "in-process")
 
     def test_the_price_stage_will_not_guess_the_coingecko_tier(self) -> None:
         with self.assertRaises(PriorError) as caught:

@@ -132,6 +132,14 @@ CREATE TABLE IF NOT EXISTS worker_heartbeat (
     known_at TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS replay_audits (
+    case_id TEXT PRIMARY KEY,
+    passed INTEGER NOT NULL,
+    replay_match INTEGER NOT NULL,
+    violations INTEGER NOT NULL,
+    known_at TEXT NOT NULL,
+    store_version INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cases_seen (id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes_seen (
     case_id TEXT NOT NULL,
@@ -179,9 +187,20 @@ class ApiCall:
     known_at: datetime
 
 
+@dataclass(frozen=True)
+class ReplayAudit:
+    case_id: str
+    passed: bool
+    replay_match: bool
+    violations: int
+    known_at: datetime
+    store_version: int
+
+
 class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
+        self._writes = 0
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
@@ -249,10 +268,18 @@ class Store:
                     END
                     """
                 )
-        self._conn.commit()
+        self._commit()
 
     def close(self) -> None:
         self._conn.close()
+
+    @property
+    def writes(self) -> int:
+        return self._writes
+
+    def _commit(self) -> None:
+        self._conn.commit()
+        self._writes += 1
 
     def visible_at(self, t: datetime) -> VisibleAt:
         cutoff = as_utc(t)
@@ -393,7 +420,7 @@ class Store:
                         synthetic=stored.synthetic,
                     )
                 )
-            self._conn.commit()
+            self._commit()
         except Exception:
             self._conn.rollback()
             raise
@@ -432,7 +459,7 @@ class Store:
                     synthetic=outcome.synthetic,
                 )
             )
-        self._conn.commit()
+        self._commit()
         return outcome
 
     def record_rule(self, version: RuleVersion) -> RuleVersion:
@@ -454,7 +481,7 @@ class Store:
             )
         except sqlite3.IntegrityError as exc:
             raise PriorError("conflict", f"rule version {version.id} exists") from exc
-        self._conn.commit()
+        self._commit()
         return version
 
     def record_subject(self, subject: Subject) -> Subject:
@@ -464,7 +491,7 @@ class Store:
             "INSERT INTO subjects (id, payload, known_at) VALUES (?, ?, ?)",
             (subject.id, subject.model_dump_json(), subject.known_at.isoformat()),
         )
-        self._conn.commit()
+        self._commit()
         return subject
 
     def _bound(self, known_at: datetime, input_times: list[datetime]) -> None:
@@ -544,7 +571,7 @@ class Store:
             "INSERT INTO checkback_readings (id, checkback_id, known_at, payload) VALUES (?, ?, ?, ?)",
             (reading.id, reading.checkback_id, reading.known_at.isoformat(), reading.model_dump_json()),
         )
-        self._conn.commit()
+        self._commit()
 
     def latest_outcome(self, case_id: str) -> Outcome | None:
         found = [item for item in self._load_outcomes() if item.case_id == case_id]
@@ -555,7 +582,7 @@ class Store:
     def record_execution(self, execution: Execution) -> Execution:
         self._require_case(execution.case_id)
         self._insert_execution(execution)
-        self._conn.commit()
+        self._commit()
         return execution
 
     def _insert_execution(self, execution: Execution) -> None:
@@ -567,7 +594,7 @@ class Store:
     def append_warning(self, warning: CaseWarning) -> CaseWarning:
         self._require_case(warning.case_id)
         self._insert_warning(warning)
-        self._conn.commit()
+        self._commit()
         return warning
 
     def _insert_warning(self, warning: CaseWarning) -> None:
@@ -588,6 +615,88 @@ class Store:
             (case_id,),
         ).fetchall()
         return tuple(CaseWarning.model_validate_json(row["payload"]) for row in rows)
+
+    def record_replay_audit(
+        self,
+        *,
+        case_id: str,
+        passed: bool,
+        replay_match: bool,
+        violations: int,
+        known_at: datetime,
+        store_version: int | None = None,
+    ) -> ReplayAudit:
+        clock = as_utc(known_at)
+        version = self._writes if store_version is None else store_version
+        self._conn.execute(
+            """
+            INSERT INTO replay_audits (case_id, passed, replay_match, violations, known_at, store_version)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(case_id) DO UPDATE SET
+                passed = excluded.passed,
+                replay_match = excluded.replay_match,
+                violations = excluded.violations,
+                known_at = excluded.known_at,
+                store_version = excluded.store_version
+            """,
+            (case_id, int(passed), int(replay_match), int(violations), clock.isoformat(), int(version)),
+        )
+        self._commit()
+        return ReplayAudit(
+            case_id=case_id,
+            passed=bool(passed),
+            replay_match=bool(replay_match),
+            violations=int(violations),
+            known_at=clock,
+            store_version=int(version),
+        )
+
+    def replay_audit(self, case_id: str) -> ReplayAudit | None:
+        row = self._conn.execute(
+            "SELECT case_id, passed, replay_match, violations, known_at, store_version"
+            " FROM replay_audits WHERE case_id = ?",
+            (case_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ReplayAudit(
+            case_id=row["case_id"],
+            passed=bool(row["passed"]),
+            replay_match=bool(row["replay_match"]),
+            violations=int(row["violations"]),
+            known_at=as_utc(datetime.fromisoformat(row["known_at"])),
+            store_version=int(row["store_version"]),
+        )
+
+    def replay_audit_counts(self, agent_id: str, as_of: datetime) -> tuple[int, int]:
+        """(passed, total) for one agent's audited cases, as knowable at as_of."""
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) AS total, COALESCE(SUM(a.passed), 0) AS passed
+            FROM cases c
+            JOIN replay_audits a ON a.case_id = c.id
+            WHERE json_extract(c.payload, '$.agent_id') = ?
+              AND julianday(c.known_at) <= julianday(?)
+              AND julianday(a.known_at) <= julianday(?)
+            """,
+            (agent_id, as_utc(as_of).isoformat(), as_utc(as_of).isoformat()),
+        ).fetchone()
+        return int(row["passed"]), int(row["total"])
+
+    def unaudited_case_ids(self, limit: int) -> tuple[str, ...]:
+        """Replayable cases with no audit row, oldest decided first."""
+        rows = self._conn.execute(
+            """
+            SELECT c.id FROM cases c
+            LEFT JOIN replay_audits a ON a.case_id = c.id
+            WHERE a.case_id IS NULL
+              AND json_extract(c.payload, '$.recalled.trace_id') IS NOT NULL
+            ORDER BY c.decided_at, c.id
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        return tuple(row["id"] for row in rows)
 
     def get_rule(self, rule_id: str) -> RuleVersion:
         matched = [rule for rule in self._load_rules() if rule.id == rule_id or rule.handle == rule_id]
@@ -612,7 +721,7 @@ class Store:
             "INSERT OR IGNORE INTO rule_changes (id, rule_version_id, known_at, payload) VALUES (?, ?, ?, ?)",
             (change.id, change.rule_version_id, change.known_at.isoformat(), change.model_dump_json()),
         )
-        self._conn.commit()
+        self._commit()
         return change
 
     def key_count(self) -> int:
@@ -653,7 +762,7 @@ class Store:
             "INSERT INTO api_keys (id, token_hash, known_at, payload) VALUES (?, ?, ?, ?)",
             (key.id, digest, clock.isoformat(), key.model_dump_json()),
         )
-        self._conn.commit()
+        self._commit()
         return key, token
 
     def authenticate(self, token: str) -> ApiKey | None:
@@ -687,7 +796,7 @@ class Store:
             )
         except sqlite3.IntegrityError as exc:
             raise PriorError("conflict", f"key {key_id} is already revoked") from exc
-        self._conn.commit()
+        self._commit()
         return ApiKey.model_validate_json(row["payload"]).model_copy(update={"revoked_at": clock})
 
     def list_keys(self, as_of: datetime) -> tuple[ApiKey, ...]:
@@ -715,7 +824,7 @@ class Store:
             """,
             (as_utc(now).isoformat(), beat.model_dump_json()),
         )
-        self._conn.commit()
+        self._commit()
         return beat
 
     def heartbeat(self) -> Heartbeat | None:
@@ -748,7 +857,7 @@ class Store:
             "INSERT INTO api_calls (id, key_id, agent_id, method, path, status, known_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (call.id, call.key_id, call.agent_id, call.method, call.path, call.status, call.known_at.isoformat()),
         )
-        self._conn.commit()
+        self._commit()
         return call
 
     def api_calls(self, as_of: datetime, *, agent_id: str | None = None) -> tuple[ApiCall, ...]:
@@ -778,7 +887,7 @@ class Store:
             "INSERT INTO eval_reports (id, known_at, payload) VALUES (?, ?, ?)",
             (report.id, report.known_at.isoformat(), report.model_dump_json()),
         )
-        self._conn.commit()
+        self._commit()
         return report
 
     def latest_eval(self, as_of: datetime, agent_id: str | None = None) -> EvalSummary | None:
@@ -803,7 +912,7 @@ class Store:
             """,
             (key_id, idem_key, body_hash, status, response_json, as_utc(now).isoformat()),
         )
-        self._conn.commit()
+        self._commit()
 
     def idempotency(self, key_id: str, idem_key: str) -> tuple[str, int, str] | None:
         row = self._conn.execute(

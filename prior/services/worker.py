@@ -24,6 +24,7 @@ from typing import Any
 from prior.core.errors import PriorError
 from prior.core.models import Heartbeat
 from prior.core.time import as_utc, format_utc
+from prior.services.audit import audit_missing
 from prior.services.runner import RunResult, run_due
 from prior.store.sqlite import Store
 
@@ -50,6 +51,7 @@ class TickOutcome:
     checkbacks: RunResult | None
     distilled: tuple[str, ...]
     heartbeat: Heartbeat
+    audited: int = 0
 
     def report(self) -> str:
         beat = self.heartbeat
@@ -61,6 +63,7 @@ class TickOutcome:
         lines.append(f"distilled\t{','.join(self.distilled) if self.distilled else '-'}")
         lines.append(f"last_checkback_at\t{_stamp(beat.last_checkback_at)}")
         lines.append(f"last_distill_at\t{_stamp(beat.last_distill_at)}")
+        lines.append(f"audited\t{self.audited}")
         return "\n".join(lines)
 
     def as_dict(self) -> dict[str, Any]:
@@ -75,6 +78,7 @@ class TickOutcome:
             "distilled": list(self.distilled),
             "last_checkback_at": _stamp(self.heartbeat.last_checkback_at),
             "last_distill_at": _stamp(self.heartbeat.last_distill_at),
+            "audited": self.audited,
         }
 
 
@@ -88,6 +92,7 @@ def run_once(store: Store, *, now: datetime, stages: Stages) -> TickOutcome:
         for agent_id in _agents(store, at):
             stages.distill(store, at, agent_id)
             distilled.append(agent_id)
+    audited = audit_missing(store, now=at)
     beat = Heartbeat(
         last_checkback_at=at if run is not None else previous.last_checkback_at,
         last_distill_at=at if stages.distill is not None else previous.last_distill_at,
@@ -100,6 +105,7 @@ def run_once(store: Store, *, now: datetime, stages: Stages) -> TickOutcome:
         checkbacks=run,
         distilled=tuple(distilled),
         heartbeat=store.write_heartbeat(beat, now=at),
+        audited=audited,
     )
 
 

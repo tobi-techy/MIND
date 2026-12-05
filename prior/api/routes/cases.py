@@ -15,6 +15,7 @@ from prior.core.time import as_utc
 from prior.replay import replay
 from prior.sdk.models import new_id
 from prior.sdk.time import parse_cutoff
+from prior.services.audit import audit_case
 
 from prior.api.routes.common import (
     Context,
@@ -94,6 +95,7 @@ def record_case(ctx: Context) -> JSONResponse:
         raise
     except (KeyError, ValueError, TypeError) as exc:
         raise PriorError("invalid_request", str(exc)) from exc
+    audit_case(ctx.store, stored.id)
     return JSONResponse(case_out(stored), status_code=201)
 
 
@@ -103,7 +105,7 @@ def replay_case(ctx: Context, case_id: str) -> JSONResponse:
         raise PriorError("not_found", f"no case {case_id}")
     if wants_stream(ctx.query):
         return _replay_stream(ctx, case_id)
-    audit = replay(ctx.store, case_id)
+    audit = audit_case(ctx.store, case_id)
     dumped = audit.model_dump(mode="json")
     dumped["violations"] = [{"detail": item} for item in dumped.get("violations", [])]
     dumped["trace_id"] = f"tr_replay_{case_id}"
@@ -129,7 +131,7 @@ def _replay_stream(ctx: Context, case_id: str) -> Any:
     events.append(step("match_facts", "ok", (time.perf_counter() - started) * 1000, f"{matched} current rules"))
 
     started = time.perf_counter()
-    audit = replay(ctx.store, case_id)
+    audit = audit_case(ctx.store, case_id)
     events.append(
         step(
             "apply_rules",

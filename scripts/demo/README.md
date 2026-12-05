@@ -234,3 +234,39 @@ A loosened skip is a rule version whose handle ends `-loose`, cited by its
 
 Prices and returns in a row come from the store that row was read from, under
 "Data by Coingecko API".
+
+## The loosening
+
+`scripts/demo/loosening.py` prints the store catching its own over-caution, end to
+end, from one run it makes itself.
+
+```sh
+python -m scripts.demo.loosening                 # the whole sequence, on the replay set
+python -m scripts.demo.loosening --json          # every figure, machine readable
+python -m scripts.demo.loosening --adopt-at 2026-11-23T00:00:00Z
+```
+
+It walks `evals/dataset.json` in decision order with an empty memory, then at a
+weekly cutoff runs `prior.services.consolidate.consolidate` over what has settled,
+promotes the versions the gate accepted to `current`, and walks the rest of the
+set with those rules live. Every skip carries the check-back's blame, so a rule
+that refused a settled trade can be named by case. The walk runs to the instant the
+last case settles, and the gate is run once more there: a loosened version of a
+current rule — its handle ends `-loose` and its threshold is the parent's times
+1.25 — is what the sequence prints.
+
+The command stops at the first cutoff that supplies every field it prints, and its
+first line states the commit, branch and read instant. Five things follow: the
+parent handle with its condition and evidence ids and the trades it refused with
+their counterfactual returns; the gate's own verdict on those refusals, saved
+against missed, in its `skipped_excess` statistic; the loosened handle with the
+threshold it moved from and to and the cases it cites; the trades it admits with
+their returns and the paired delta against a parent arm that skipped at zero,
+bootstrapped over decision days; and the trades it still refuses.
+
+No figure is typed in. The handles, thresholds, evidence ids, case ids and returns
+are read from the rules the gate wrote and the settlements the walk produced, and
+`taking it %` is `attribution.decision_return_pct`, the counterfactual a skip is
+priced at, never the entry's own excess. A cutoff that cannot supply a field is
+listed with the field it lacked, and when no cutoff can the command exits 1 with
+the reason instead of printing a hole.

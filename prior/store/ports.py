@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Protocol
 
 from prior.core.models import (
+    Agent,
     ApiKey,
     Case,
     CaseWarning,
@@ -83,6 +84,12 @@ class CaseStore(Protocol):
     def list_keys(self, as_of: datetime) -> tuple[ApiKey, ...]: ...
 
     def key_count(self) -> int: ...
+
+    def record_agent(self, agent: Agent) -> Agent: ...
+
+    def agent(self, agent_id: str) -> Agent | None: ...
+
+    def agent_case_stats(self, agent_id: str) -> tuple[int, datetime | None, datetime | None]: ...
 
     def write_heartbeat(self, beat: Heartbeat, *, now: datetime) -> Heartbeat: ...
 

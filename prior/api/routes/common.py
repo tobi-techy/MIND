@@ -58,12 +58,14 @@ def include_routes(app) -> None:
         rules,
         subjects,
         usage,
+        whoami,
     )
 
     modules = (
         health,
         overview,
         usage,
+        whoami,
         adapters,
         subjects,
         rules,

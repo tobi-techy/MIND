@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from prior.core.errors import PriorError as StoreError
-from prior.core.models import Case, EvalSummary
+from prior.core.models import Agent, Case, EvalSummary
 from prior.core.time import as_utc
 from prior.sdk import Prior
 from prior.sdk.errors import PriorError
@@ -143,6 +143,8 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("--name", required=True, help="what the key is for")
     create.add_argument("--scopes", default="read", help="comma-separated: record, recall, read, admin")
     create.add_argument("--env", default="test", choices=["test", "live"])
+    create.add_argument("--agent-name", help="name the agent in the store, for whoami and the console")
+    create.add_argument("--owner", help="the agent's owner, as 'Name <email>' or a plain name")
     listed = keys_sub.add_parser("list", parents=[common], help="list keys, never their tokens")
     listed.add_argument("--as-of", help="ISO-8601 cutoff, or a UTC date")
     revoke = keys_sub.add_parser("revoke", parents=[common], help="revoke one key")
@@ -196,9 +198,23 @@ def _keys(args: argparse.Namespace) -> int:
                 synthetic=False,
                 now=now,
             )
+            named = None
+            if args.agent_name or args.owner:
+                owner_name, owner_email = _owner(args.owner)
+                named = store.record_agent(
+                    Agent(
+                        id=args.agent,
+                        name=args.agent_name or args.agent,
+                        owner_name=owner_name,
+                        owner_email=owner_email,
+                        created_at=now,
+                    )
+                )
             if args.json:
                 payload = created.model_dump(mode="json")
                 payload["token"] = secret
+                if named is not None:
+                    payload["agent"] = named.model_dump(mode="json")
                 print(json.dumps(payload, indent=2, sort_keys=True))
             else:
                 print(f"key\t{created.id}")
@@ -206,6 +222,8 @@ def _keys(args: argparse.Namespace) -> int:
                 print(f"env\t{created.env}")
                 print(f"scopes\t{','.join(created.scopes)}")
                 print(f"agent\t{created.agent_id}")
+                if named is not None:
+                    print(f"agent_name\t{named.name}")
                 print(f"token\t{secret}")
                 print("that token is shown once; the store keeps only its hash", file=sys.stderr)
             return 0
@@ -231,6 +249,15 @@ def _keys(args: argparse.Namespace) -> int:
         return 1
     finally:
         store.close()
+
+
+def _owner(value: str | None) -> tuple[str | None, str | None]:
+    if not value:
+        return None, None
+    name, _, rest = value.partition("<")
+    if rest.endswith(">"):
+        return name.strip() or None, rest[:-1].strip() or None
+    return value.strip(), None
 
 
 def _key_line(key: Any) -> None:

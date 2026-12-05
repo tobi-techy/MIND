@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 from pydantic.functional_validators import BeforeValidator
 
 from prior.core.time import as_utc, format_utc, parse_utc
@@ -235,6 +235,22 @@ class RuleChange(PriorModel):
     synthetic: bool
 
 
+class KeyCreator(PriorModel):
+    """Who issued a key: the key that asked for it, or the CLI."""
+
+    key_id: str | None = None
+    name: str | None = None
+    cli: bool | None = None
+
+    @model_validator(mode="after")
+    def _one_origin(self) -> KeyCreator:
+        if (self.key_id is None) == (self.cli is None):
+            raise ValueError("a key is created by a key or by the cli, never both or neither")
+        if self.cli is not None and self.cli is not True:
+            raise ValueError("cli is only ever true")
+        return self
+
+
 class ApiKey(PriorModel):
     """Public key row. The secret and its hash are not fields."""
 
@@ -248,6 +264,8 @@ class ApiKey(PriorModel):
     known_at: UtcDateTime
     revoked_at: UtcDateTime | None = None
     synthetic: bool
+    created_by: KeyCreator | None = None
+    last_used_at: UtcDateTime | None = None
 
 
 class Agent(PriorModel):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import time
@@ -13,7 +14,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from prior.core.errors import PriorError
-from prior.core.models import ApiKey, Case, MemoryItem, Outcome, RuleChange, RuleVersion
+from prior.core.models import ApiKey, Case, MemoryItem, Outcome, OutcomePending, RuleChange, RuleVersion
 from prior.core.time import as_utc, format_utc
 from prior.sdk.models import new_id
 from prior.sdk.time import parse_cutoff
@@ -224,6 +225,81 @@ def page(rows: list[dict[str, Any]], size: int, cursor: str | None) -> JSONRespo
     return JSONResponse({"items": window_rows, "next_cursor": next_cursor, "trace_id": new_id("tr")})
 
 
+def keyset_page(
+    items: list[Any],
+    size: int,
+    cursor: str | None,
+    *,
+    sort_value: Callable[[Any], float | None],
+    id_of: Callable[[Any], str],
+    render: Callable[[Any], dict[str, Any]],
+    descending: bool = True,
+    total: int | None = None,
+) -> JSONResponse:
+    """Page rows already ordered by (sort value, id ascending), which ties blank.
+
+    The cursor is the last row's (sort value, id), so a page survives a new row landing
+    ahead of it; `page` loses its place when the row set changes.
+    """
+    start = 0
+    if cursor:
+        value, last_id = _decode_cursor(cursor)
+        start = len(items)
+        for index, item in enumerate(items):
+            if _follows(sort_value(item), id_of(item), value, last_id, descending):
+                start = index
+                break
+    window = items[start : start + size]
+    payload: dict[str, Any] = {
+        "items": [render(item) for item in window],
+        "next_cursor": (
+            _encode_cursor(sort_value(window[-1]), id_of(window[-1])) if len(items) > start + size else None
+        ),
+        "trace_id": new_id("tr"),
+    }
+    if total is not None:
+        payload["total"] = total
+    return JSONResponse(payload)
+
+
+def _encode_cursor(value: float | None, row_id: str) -> str:
+    payload = json.dumps({"v": value, "i": row_id}, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[float | None, str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        loaded = json.loads(base64.urlsafe_b64decode(padded))
+        value = loaded["v"]
+        row_id = loaded["i"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PriorError("invalid_request", "cursor is not valid for this list", field="cursor") from exc
+    if not isinstance(row_id, str) or not isinstance(value, (int, float, type(None))):
+        raise PriorError("invalid_request", "cursor is not valid for this list", field="cursor")
+    return (None if value is None else float(value)), row_id
+
+
+def _position(value: float | None, descending: bool) -> tuple[int, float]:
+    if value is None:
+        return (1, 0.0)
+    return (0, -value if descending else value)
+
+
+def _follows(
+    value: float | None,
+    row_id: str,
+    cursor_value: float | None,
+    cursor_id: str,
+    descending: bool,
+) -> bool:
+    here = _position(value, descending)
+    there = _position(cursor_value, descending)
+    if here != there:
+        return here > there
+    return row_id > cursor_id
+
+
 def error(status: int, error_type: str, message: str, field: str | None = None) -> JSONResponse:
     payload: dict[str, Any] = {"type": error_type, "message": message}
     if field:
@@ -236,6 +312,61 @@ def case_out(case: Case) -> dict[str, Any]:
     recalled = dumped.get("recalled") or {}
     dumped["trace_id"] = recalled.get("trace_id") or f"tr_{case.id}"
     return dumped
+
+
+def case_summary(case: Case) -> dict[str, Any]:
+    """The list row the console reads: about 0.6 KB instead of the full case's 4.3 KB."""
+    instrument = case.instrument
+    size = case.size
+    return {
+        "id": case.id,
+        "agent_id": case.agent_id,
+        "subject_id": case.subject_id,
+        "env": case.env,
+        "kind": case.kind,
+        "action": case.action,
+        "instrument": {
+            "chain": instrument.chain,
+            "mint": instrument.mint,
+            "symbol": instrument.symbol,
+            "market_id": instrument.market_id,
+            "venue": instrument.venue,
+        },
+        "decided_at": format_utc(case.decided_at),
+        "size": (
+            None
+            if size is None
+            else {
+                "quote_ccy": size.quote_ccy,
+                "quote_amount": size.quote_amount,
+                "leverage": size.leverage,
+                "probability": size.probability,
+            }
+        ),
+        "warnings": list(case.warnings),
+        "synthetic": case.synthetic,
+        "outcome": summary_outcome(case.outcome),
+    }
+
+
+def summary_outcome(outcome: Outcome | OutcomePending | None) -> dict[str, Any] | None:
+    if outcome is None:
+        return None
+    if isinstance(outcome, OutcomePending):
+        return {"status": "pending"}
+    attribution = outcome.attribution
+    return {
+        "status": outcome.status,
+        "label": outcome.label,
+        "pnl_usd": outcome.pnl_usd,
+        "pnl_pct": outcome.pnl_pct,
+        "counterfactual_pnl_usd": outcome.counterfactual_pnl_usd,
+        "settled_at": format_utc(outcome.settled_at),
+        "settled_by": outcome.settled_by,
+        "disputed": outcome.disputed,
+        "excess_return_pct": None if attribution is None else attribution.excess_return_pct,
+        "benchmark_return_pct": None if attribution is None else attribution.benchmark_return_pct,
+    }
 
 
 def memory_item(rule: RuleVersion) -> dict[str, Any]:

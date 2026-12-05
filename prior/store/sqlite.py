@@ -1076,6 +1076,27 @@ class Store:
             None if row["last"] is None else as_utc(datetime.fromisoformat(row["last"])),
         )
 
+    def usage_counts(
+        self,
+        agent_id: str,
+        *,
+        start: datetime,
+        end: datetime,
+        day_start: datetime,
+        day_end: datetime,
+    ) -> tuple[int, int, int]:
+        """Three aggregates, never a decode: cases recorded in the window, calls and errors inside the day."""
+        period = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM cases WHERE agent_id = ? AND recorded_at >= ? AND recorded_at < ?",
+            (agent_id, as_utc(start).isoformat(), as_utc(end).isoformat()),
+        ).fetchone()
+        day = self._conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END), 0) AS errors"
+            " FROM api_calls WHERE agent_id = ? AND known_at >= ? AND known_at < ?",
+            (agent_id, as_utc(day_start).isoformat(), as_utc(day_end).isoformat()),
+        ).fetchone()
+        return int(period["n"]), int(day["n"]), int(day["errors"])
+
     def issue_key(
         self,
         *,

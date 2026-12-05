@@ -103,6 +103,16 @@ class CaseStore(Protocol):
 
     def agent_case_stats(self, agent_id: str) -> tuple[int, datetime | None, datetime | None]: ...
 
+    def usage_counts(
+        self,
+        agent_id: str,
+        *,
+        start: datetime,
+        end: datetime,
+        day_start: datetime,
+        day_end: datetime,
+    ) -> tuple[int, int, int]: ...
+
     def write_heartbeat(self, beat: Heartbeat, *, now: datetime) -> Heartbeat: ...
 
     def heartbeat(self) -> Heartbeat | None: ...

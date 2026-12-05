@@ -268,6 +268,8 @@ class Store:
         self._writes = 0
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._content = 0
+        self._decodes = 0
         self._decoded: tuple[int, _Decoded] | None = None
         self._view: tuple[tuple[datetime, int], VisibleAt] | None = None
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
@@ -346,9 +348,17 @@ class Store:
     def writes(self) -> int:
         return self._writes
 
-    def _commit(self) -> None:
+    @property
+    def decodes(self) -> int:
+        """How often the store has decoded its rows, for tests that pin the decode cache."""
+        return self._decodes
+
+    def _commit(self, *, logged: bool = False) -> None:
         self._conn.commit()
         self._writes += 1
+        if logged:
+            return
+        self._content += 1
         self._decoded = None
         self._view = None
 
@@ -369,7 +379,7 @@ class Store:
     def visible_at(self, t: datetime) -> VisibleAt:
         """The store at one cutoff. Rows decode once per store version; the partition is per cutoff."""
         cutoff = as_utc(t)
-        exact = (cutoff, self._writes)
+        exact = (cutoff, self._content)
         if self._view is not None and self._view[0] == exact:
             return self._view[1]
         decoded = self._decode()
@@ -406,9 +416,10 @@ class Store:
         return snapshot
 
     def _decode(self) -> _Decoded:
-        if self._decoded is None or self._decoded[0] != self._writes:
+        if self._decoded is None or self._decoded[0] != self._content:
+            self._decodes += 1
             self._decoded = (
-                self._writes,
+                self._content,
                 _Decoded(
                     cases=self._load_cases(),
                     outcomes=self._load_outcomes(),
@@ -1168,7 +1179,7 @@ class Store:
             "INSERT INTO api_calls (id, key_id, agent_id, method, path, status, known_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (call.id, call.key_id, call.agent_id, call.method, call.path, call.status, call.known_at.isoformat()),
         )
-        self._commit()
+        self._commit(logged=True)
         return call
 
     def api_calls(self, as_of: datetime, *, agent_id: str | None = None) -> tuple[ApiCall, ...]:

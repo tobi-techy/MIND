@@ -46,6 +46,7 @@ The token prints once. Point an MCP client at `https://prior-api.fly.dev/mcp` wi
 | `PRIOR_WORKER_INTERVAL` | `60` | Seconds between check-back passes. |
 | `PRIOR_DISTILL_INTERVAL` | `900` | Seconds between distillation passes. |
 | `COINGECKO_TIER` | `demo` | `demo` or `pro`, must match the key. |
+| `PRIOR_CONSOLE_ORIGIN` | `http://localhost:3000` | Comma-separated browser origins allowed to call the API; blanks are dropped and a trailing slash is ignored. |
 
 The worker refuses to run without `COINGECKO_API_KEY`; the API keeps serving and the worker retries every 10 seconds.
 

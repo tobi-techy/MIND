@@ -645,7 +645,7 @@ class Store:
                 "INSERT INTO rule_versions (id, payload, valid_from, valid_to, known_at) VALUES (?, ?, ?, ?, ?)",
                 (
                     version.id,
-                    version.model_dump_json(),
+                    version.model_dump_json(exclude_none=True),
                     version.valid_from.isoformat(),
                     None if version.valid_to is None else version.valid_to.isoformat(),
                     version.known_at.isoformat(),
@@ -1035,7 +1035,12 @@ class Store:
     def record_rule_change(self, change: RuleChange) -> RuleChange:
         self._conn.execute(
             "INSERT OR IGNORE INTO rule_changes (id, rule_version_id, known_at, payload) VALUES (?, ?, ?, ?)",
-            (change.id, change.rule_version_id, change.known_at.isoformat(), change.model_dump_json()),
+            (
+                change.id,
+                change.rule_version_id,
+                change.known_at.isoformat(),
+                change.model_dump_json(exclude_none=True),
+            ),
         )
         self._commit()
         return change

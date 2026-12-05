@@ -135,6 +135,61 @@ class RuleEffect(PriorModel):
     value: float | None = None
 
 
+class ScreenInterval(PriorModel):
+    """The bootstrap interval the gate measured, in percent."""
+
+    low: float
+    high: float
+    level: float = 0.95
+
+
+class HoldoutScreen(PriorModel):
+    """The gate's held-out arm, when the holdout had enough cases to score."""
+
+    n: int
+    mean_edge_pct: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+
+
+class RuleScreen(PriorModel):
+    """What the gate measured on the candidate that became this version.
+
+    Consolidation writes it once, so a rules read never reruns the bootstrap.
+    """
+
+    mean_edge_pct: float | None = None
+    ci: ScreenInterval | None = None
+    n_effective: float | None = None
+    p_value: float | None = None
+    q_value: float | None = None
+    holdout: HoldoutScreen | None = None
+
+    @classmethod
+    def of(cls, measured: Any) -> RuleScreen:
+        """The payload for one `gate_stats.Screen`, read by attribute, not by import."""
+        stats = measured.stats
+        holdout = measured.holdout
+        interval = None
+        if stats.ci_low is not None and stats.ci_high is not None:
+            interval = ScreenInterval(low=stats.ci_low, high=stats.ci_high)
+        return cls(
+            mean_edge_pct=stats.mean_edge,
+            ci=interval,
+            n_effective=stats.n_effective,
+            p_value=measured.p_value,
+            q_value=measured.q_value,
+            holdout=None
+            if holdout is None
+            else HoldoutScreen(
+                n=holdout.n,
+                mean_edge_pct=holdout.mean_edge,
+                ci_low=holdout.ci_low,
+                ci_high=holdout.ci_high,
+            ),
+        )
+
+
 class RuleVersion(PriorModel):
     id: str = Field(min_length=1)
     rule_id: str = Field(min_length=1)
@@ -153,6 +208,7 @@ class RuleVersion(PriorModel):
     inputs: tuple[str, ...] = ()
     status: Literal["proposed", "current", "replaced", "revoked", "paused"] = "current"
     synthetic: bool
+    screen: RuleScreen | None = None
 
 
 class Size(PriorModel):
@@ -229,10 +285,11 @@ class CheckBackReading(PriorModel):
 class RuleChange(PriorModel):
     id: str = Field(min_length=1)
     rule_version_id: str = Field(min_length=1)
-    change: Literal["replaced", "revoked", "paused"]
+    change: Literal["replaced", "revoked", "paused", "rejected"]
     at: UtcDateTime
     known_at: UtcDateTime
     synthetic: bool
+    reason: str | None = None
 
 
 class KeyCreator(PriorModel):

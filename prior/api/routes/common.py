@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,19 @@ WINDOWS: dict[str, timedelta] = {
 }
 
 POSITIVE_LABELS = frozenset({"win", "resolved_yes"})
+
+# The plans the server knows. Nothing reads these from an account, so a plan is a property
+# of the deployment, named by PRIOR_PLAN; a null limit means unlimited.
+PLANS: dict[str, dict[str, Any]] = {
+    "dev": {"id": "dev", "name": "Developer", "cases_per_month": 10_000, "calls_per_day": 50_000},
+    "self-hosted": {"id": "self-hosted", "name": "Self-hosted", "cases_per_month": None, "calls_per_day": None},
+}
+DEFAULT_PLAN = "dev"
+
+
+def plan_entry() -> dict[str, Any] | None:
+    """The plan this deployment reports: PRIOR_PLAN names it, unset is the default, an unknown name is no plan."""
+    return PLANS.get(os.environ.get("PRIOR_PLAN", "").strip() or DEFAULT_PLAN)
 
 
 @dataclass(frozen=True)

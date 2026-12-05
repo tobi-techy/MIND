@@ -152,6 +152,7 @@ class Report:
     outcome_sources: int
     attribution: str
     notes: tuple[str, ...]
+    sets: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -167,6 +168,7 @@ class Report:
             "outcome_sources": self.outcome_sources,
             "attribution": self.attribution,
             "notes": list(self.notes),
+            "sets": list(self.sets),
             "agents": [
                 {
                     "agent_id": agent.agent_id,
@@ -338,6 +340,7 @@ def read(path: str | Path) -> Report:
         outcome_sources=int(raw["outcome_sources"]),
         attribution=str(raw["attribution"]),
         notes=tuple(str(note) for note in raw.get("notes") or ()),
+        sets=tuple(str(name) for name in raw.get("sets") or ()),
     )
 
 
@@ -443,6 +446,7 @@ def _window_dict(window: Window) -> dict[str, Any]:
         "ci_low": window.ci_low,
         "ci_high": window.ci_high,
         "refusals": window.refusals,
+        "blocks": window.blocks,
     }
 
 
@@ -456,6 +460,7 @@ def _read_window(raw: dict[str, Any]) -> Window:
         ci_low=_float(raw.get("ci_low")),
         ci_high=_float(raw.get("ci_high")),
         refusals=_int(raw.get("refusals")),
+        blocks=_int(raw.get("blocks")),
     )
 
 
@@ -518,10 +523,10 @@ def _check_report(raw: Any) -> None:
             raise ReportError(f"agent {agent.get('agent_id')} carries changes as a list")
 
 
-def measure(dataset: str | Path, *, now: datetime | None = None, seed: int = 0) -> Report:
+def measure(*datasets: str | Path, now: datetime | None = None, seed: int = 0) -> Report:
     """Rebuild the frozen set into a temp store, audit it, and read the five arms per agent."""
 
-    frozen = load(dataset)
+    frozen, files = _frames(datasets)
     clock = as_utc(now) if now is not None else max(utc_now(), newest(frozen))
     with tempfile.TemporaryDirectory(prefix="prior-replay-report-") as tmp:
         path = rebuild(frozen.items, Path(tmp) / "replay.db", force=True)
@@ -556,6 +561,46 @@ def measure(dataset: str | Path, *, now: datetime | None = None, seed: int = 0) 
         outcome_sources=sum(1 for item in frozen.items for source in item.sources if source.used_for == "outcome"),
         attribution=frozen.attribution or ATTRIBUTION,
         notes=frozen.notes,
+        sets=files,
+    )
+
+
+def _frames(datasets: Sequence[str | Path]) -> tuple[ReplaySet, tuple[str, ...]]:
+    """Read the files named as frames: an agent carried twice takes its cases from the last file that names it.
+
+    A set is a frame for the agents inside it, not a patch over another set, so naming an older file after a
+    newer one never re-mixes two draws of the same agent. Every other agent keeps the cases of the file that
+    carries it.
+    """
+
+    if not datasets:
+        raise ReportError("name at least one replay set to read")
+    loaded = tuple((str(path), load(path)) for path in datasets)
+    if len(loaded) == 1:
+        return loaded[0][1], (loaded[0][0],)
+    owner = {agent_id: name for name, frozen in loaded for agent_id in frozen.agents}
+    kept = tuple(
+        item for name, frozen in loaded for item in frozen.items if owner[item.case.agent_id] == name
+    )
+    if not kept:
+        raise ReportError("the files named carry no case between them")
+    files = tuple(name for name, _ in loaded)
+    notes = (
+        f"frames: {' then '.join(files)}. Each file is a frame for the agents inside it, so an agent carried by "
+        f"more than one file takes its cases from the last file that names it; nothing is mixed or patched.",
+    )
+    return (
+        ReplaySet(
+            name=f"Prior replay set, {len(kept)} cases, read from {' and '.join(f'`{name}`' for name in files)}",
+            items=kept,
+            built_at=max(frozen.built_at for _, frozen in loaded),
+            attribution=loaded[0][1].attribution,
+            notes=notes
+            + tuple(
+                f"{name}: {note}" for name, frozen in loaded for note in frozen.notes
+            ),
+        ),
+        files,
     )
 
 
@@ -662,7 +707,7 @@ def table(report: Report) -> str:
             f"and the three example changes with the rule id and the evidence ids that fired.",
             "",
             f"Every case names {report.decision_sources} decision-time sources and {report.outcome_sources} "
-            f"outcome sources by public url and timestamp in `evals/dataset.json`. {report.attribution}.",
+            f"outcome sources by public url and timestamp in {_files(report)}. {report.attribution}.",
             "",
             f"Replay audit over the full set: {report.audit.cases_audited} cases, "
             f"{len(report.audit.violations)} lookahead violations, passed {_flag(report.audit.passed)}. "
@@ -695,7 +740,8 @@ def _reading(agent: AgentReads) -> str:
         return f"`{agent.agent_id}`: no delta to read, {agent.delta.reason}. {search}"
     said = (
         f"`{agent.agent_id}`: `{TREATMENT}` is {_number(agent.delta.delta)} points per case against "
-        f"`{BASELINE}`, interval {_interval(agent.delta.ci_low, agent.delta.ci_high)}, so {_verdict(agent.delta)}. "
+        f"`{BASELINE}`, interval {_interval(agent.delta.ci_low, agent.delta.ci_high)} over "
+        f"{_blocks(_whole_blocks(agent))}, so {_verdict(agent.delta)}. "
         f"It holds {_rules(treatment)} against `{BASELINE}`'s none, and the arms disagree on "
         f"{len(agent.changes)} of {agent.cases} decisions. {search}"
     )
@@ -739,30 +785,42 @@ def _commit_tag(report: Report) -> str:
     return f"`{report.commit[:7]}`" if report.commit else "an unrecorded tree"
 
 
+def _files(report: Report) -> str:
+    """Name the set files this render read, so the block says which files hold the cases behind it."""
+
+    names = report.sets or ("evals/dataset.json",)
+    quoted = [f"`{name}`" for name in names]
+    if len(quoted) == 1:
+        return quoted[0]
+    return " and ".join((", ".join(quoted[:-1]), quoted[-1]))
+
+
 def _window_table(report: Report) -> str:
     """With against without, per set, read the way the harness reads a whole walk."""
 
     lines = [
         f"`{TREATMENT} - {BASELINE}` per set, in % per case, the same read the harness makes of a whole walk: the "
         f"memory arm's settled excess against the same policy with no memory, where a refused case is a position "
-        f"never taken and so earns zero. Intervals are 1000 block bootstrap resamples by decision day at 95%.",
+        f"never taken and so earns zero. Intervals are 1000 block bootstrap resamples by decision day at 95%, and "
+        f"the blocks column counts the decision days each interval was resampled over.",
         "",
-        "| Agent | Set | Cases | Refusals | `prior - no_memory` (%) | 95% CI |",
-        "|---|---|---|---|---|---|",
+        "| Agent | Set | Cases | Refusals | Blocks | `prior - no_memory` (%) | 95% CI |",
+        "|---|---|---|---|---|---|---|",
     ]
     for agent in report.agents:
         lines.extend(_window_rows(agent))
     lines.append("")
     lines.append(
         "The cut is the walk's own: the last 20% of each set by decision time, so no other week range was tried "
-        "and none was chosen to move a sign."
+        "and none was chosen to move a sign. A thin held-out tail resamples over few blocks, so its interval is wide "
+        "for that reason and not because the arms are close."
     )
     return "\n".join(lines)
 
 
 def _window_rows(agent: AgentReads) -> list[str]:
     return [
-        f"| `{agent.agent_id}` | {window.label} | {window.cases} | {window.refusals} "
+        f"| `{agent.agent_id}` | {window.label} | {window.cases} | {window.refusals} | {window.blocks} "
         f"| {_number(window.delta)} | {_interval(window.ci_low, window.ci_high)} |"
         for window in agent.windows
     ]
@@ -777,23 +835,35 @@ def _set_reads(agent: AgentReads) -> str:
     said = (
         f"`{agent.agent_id}`: over the held-out weeks, {held.cases} cases from {_instant(held.first)} to "
         f"{_instant(held.last)} with {held.refusals} of them refused, `{TREATMENT}` reads {_number(held.delta)} "
-        f"points per case against `{BASELINE}`, interval {_interval(held.ci_low, held.ci_high)}, so "
-        f"{_verdict_of(held.ci_low, held.ci_high)}"
+        f"points per case against `{BASELINE}`, interval {_interval(held.ci_low, held.ci_high)} over "
+        f"{_blocks(held.blocks)}, so {_verdict_of(held.ci_low, held.ci_high)}"
     )
     said += "."
     tune = agent.window("tuning weeks")
     if tune is not None and tune.delta is not None:
         said += (
             f" In the tuning weeks the same read is {_number(tune.delta)}, interval "
-            f"{_interval(tune.ci_low, tune.ci_high)}, so {_verdict_of(tune.ci_low, tune.ci_high)}."
+            f"{_interval(tune.ci_low, tune.ci_high)} over {_blocks(tune.blocks)}, so "
+            f"{_verdict_of(tune.ci_low, tune.ci_high)}."
         )
     whole = agent.window("whole set")
     if whole is not None and whole.delta is not None:
         said += (
-            f" The whole set reads {_number(whole.delta)}, interval {_interval(whole.ci_low, whole.ci_high)}, with "
-            f"{whole.refusals} of {whole.cases} cases refused."
+            f" The whole set reads {_number(whole.delta)}, interval {_interval(whole.ci_low, whole.ci_high)} over "
+            f"{_blocks(whole.blocks)}, with {whole.refusals} of {whole.cases} cases refused."
         )
     return said
+
+
+def _blocks(count: int) -> str:
+    return f"{count} {_plural(count, 'decision day')}"
+
+
+def _whole_blocks(agent: AgentReads) -> int:
+    """The whole-set interval is the harness's own, so its blocks are the whole-set window's."""
+
+    whole = agent.window("whole set") if agent.windows else None
+    return 0 if whole is None else whole.blocks
 
 
 def _verdict_of(low: float | None, high: float | None) -> str:
@@ -1190,7 +1260,7 @@ def _iso(value: datetime) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    report = measure(args.dataset, seed=args.seed)
+    report = measure(*args.dataset, seed=args.seed)
     path = report.write(args.out)
     print(f"wrote\t{path}")
     print(f"cases\t{report.cases}")
@@ -1215,7 +1285,12 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m evals.report",
         description="Read the frozen replay set through the walk-forward eval and write its report.",
     )
-    parser.add_argument("--dataset", default="evals/dataset.json", help="frozen replay set to read")
+    parser.add_argument(
+        "--dataset",
+        nargs="+",
+        default=["evals/dataset.json"],
+        help="frozen replay sets to read, in order: a later file re-frames any agent it carries",
+    )
     parser.add_argument("--out", default="evals/report.json", help="where to write the report")
     parser.add_argument("--readme", default=None, help="README whose replay table block is regenerated")
     parser.add_argument("--seed", type=int, default=0, help="the eval's own seed")

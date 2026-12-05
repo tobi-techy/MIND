@@ -150,6 +150,7 @@ class Window:
     ci_low: float | None
     ci_high: float | None
     refusals: int
+    blocks: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +308,7 @@ def _windows(cases: tuple[Case, ...], ledger: _Ledger, *, seed: int) -> tuple[Wi
                 ci_low=low,
                 ci_high=high,
                 refusals=sum(1 for pair in pairs if pair[3]),
+                blocks=len({as_utc(pair[0].decided_at).date() for pair in pairs}),
             )
         )
     return tuple(reads)

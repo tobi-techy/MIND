@@ -355,6 +355,7 @@ class Page(PriorModel, Generic[T]):
     items: list[T]
     next_cursor: str | None = None
     trace_id: str | None = None
+    total: int | None = None
 
 
 class RecallResult(PriorModel):

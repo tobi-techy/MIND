@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from prior import Prior
 from prior.core.errors import PriorError
-from prior.core.models import Case, Instrument, Size, Snapshot
+from prior.core.models import Case, Instrument, OutcomePending, Size, Snapshot
 from prior.core.time import as_utc
 from prior.replay import replay
 from prior.sdk.models import new_id
@@ -21,6 +21,8 @@ from prior.api.routes.common import (
     Context,
     as_of,
     case_out,
+    case_summary,
+    keyset_page,
     limit,
     page,
     sse_response,
@@ -29,19 +31,112 @@ from prior.api.routes.common import (
 )
 
 
+SORTS: dict[str, tuple[str, bool]] = {
+    "decided_at_desc": ("decided_at", True),
+    "decided_at_asc": ("decided_at", False),
+    "pnl_desc": ("pnl", True),
+    "pnl_asc": ("pnl", False),
+    "excess_desc": ("excess", True),
+    "excess_asc": ("excess", False),
+}
+
+SEARCH_LIMIT = 100
+
+
 def list_cases(ctx: Context) -> JSONResponse:
     cutoff = as_of(ctx.query)
     query = ctx.query
     if query.get("decision") and not query.get("action"):
         query = dict(query)
         query["action"] = query["decision"]
-    rows = [
-        case_out(case)
-        for case in ctx.store.cases(cutoff)
-        if case.agent_id == ctx.agent_id and _case_matches(case, query)
+    sort = query.get("sort") or "decided_at_desc"
+    if sort not in SORTS:
+        raise PriorError(
+            "invalid_request",
+            f"sort must be one of {', '.join(SORTS)}",
+            field="sort",
+        )
+    fields = query.get("fields")
+    if fields not in (None, "summary"):
+        raise PriorError("invalid_request", "fields must be summary", field="fields")
+    needle = _needle(query.get("q"))
+    matched = [
+        found
+        for found in ctx.store.cases(cutoff)
+        if found.agent_id == ctx.agent_id
+        and _case_matches(found, query)
+        and (needle is None or needle in _haystack(found))
     ]
-    rows.sort(key=lambda row: (row["decided_at"], row["id"]))
-    return page(rows, limit(ctx.query), ctx.query.get("cursor"))
+    field, descending = SORTS[sort]
+    ordered = _ordered(matched, field, descending)
+    return keyset_page(
+        ordered,
+        limit(query),
+        query.get("cursor"),
+        sort_value=lambda found: _sort_value(found, field),
+        id_of=lambda found: found.id,
+        render=case_summary if fields == "summary" else case_out,
+        descending=descending,
+        total=len(ordered),
+    )
+
+
+def _needle(query: str | None) -> str | None:
+    if query is None:
+        return None
+    text = query.strip()
+    if not text:
+        return None
+    if len(text) > SEARCH_LIMIT:
+        raise PriorError("invalid_request", f"q must be at most {SEARCH_LIMIT} characters", field="q")
+    return text.lower().lstrip("$")
+
+
+def _haystack(case: Case) -> str:
+    return " ".join(
+        (
+            case.id,
+            case.instrument.symbol,
+            case.instrument.mint,
+            case.subject_id or "",
+            case.reasoning or "",
+        )
+    ).lower()
+
+
+def _ordered(cases: list[Case], field: str, descending: bool) -> list[Case]:
+    """Sort by value, then break ties on id ascending, nulls last in either direction."""
+    present = [found for found in cases if _sort_value(found, field) is not None]
+    missing = [found for found in cases if _sort_value(found, field) is None]
+    present.sort(key=lambda found: found.id)
+    present.sort(key=lambda found: _sort_value(found, field), reverse=descending)
+    missing.sort(key=lambda found: found.id)
+    return present + missing
+
+
+def _sort_value(case: Case, field: str) -> float | None:
+    if field == "decided_at":
+        return as_utc(case.decided_at).timestamp()
+    outcome = case.outcome
+    if outcome is None or isinstance(outcome, OutcomePending):
+        return None
+    if field == "excess":
+        attribution = outcome.attribution
+        return None if attribution is None else attribution.excess_return_pct
+    return _pnl(case)
+
+
+def _pnl(case: Case) -> float | None:
+    outcome = case.outcome
+    if outcome is None or isinstance(outcome, OutcomePending):
+        return None
+    if outcome.pnl_usd is not None:
+        return outcome.pnl_usd
+    if outcome.pnl_pct is not None and case.size is not None:
+        return outcome.pnl_pct * case.size.quote_amount / 100
+    if outcome.label in {"dump_avoided", "runner_missed"}:
+        return outcome.counterfactual_pnl_usd
+    return None
 
 
 def get_case(ctx: Context, case_id: str) -> JSONResponse:

@@ -431,12 +431,13 @@ class ConsoleApiTests(unittest.TestCase):
         self._seed()
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW)}&limit=2", token=self.read_secret)
         self.assertEqual(status, 200)
-        self.assertEqual(len(body["items"]), 2)
-        self.assertEqual(body["next_cursor"], body["items"][-1]["id"])
+        self.assertEqual([item["id"] for item in body["items"]], ["case_d", "case_c"])
+        self.assertEqual(body["total"], 4)
+        self.assertNotEqual(body["next_cursor"], body["items"][-1]["id"])
         following = body["next_cursor"]
         status, more = _call(self.base, f"/cases?as_of={_iso(NOW)}&limit=2&cursor={following}", token=self.read_secret)
         self.assertEqual(status, 200)
-        self.assertEqual(len(more["items"]), 2)
+        self.assertEqual([item["id"] for item in more["items"]], ["case_b", "case_a"])
         self.assertIsNone(more["next_cursor"])
 
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW)}&cursor=c_missing", token=self.read_secret)
@@ -444,9 +445,9 @@ class ConsoleApiTests(unittest.TestCase):
         self.assertEqual(body["error"]["field"], "cursor")
 
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW)}&kind=spot&action=skip", token=self.read_secret)
-        self.assertEqual([item["id"] for item in body["items"]], ["case_a", "case_d"])
+        self.assertEqual([item["id"] for item in body["items"]], ["case_d", "case_a"])
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW)}&decision=buy", token=self.read_secret)
-        self.assertEqual([item["id"] for item in body["items"]], ["case_b", "case_c"])
+        self.assertEqual([item["id"] for item in body["items"]], ["case_c", "case_b"])
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW)}&subject=sub_1", token=self.read_secret)
         self.assertEqual([item["id"] for item in body["items"]], ["case_b"])
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW)}&symbol=FIXTURE&mint=fixture-mint", token=self.read_secret)
@@ -464,13 +465,13 @@ class ConsoleApiTests(unittest.TestCase):
             f"/cases?as_of={_iso(NOW)}&from={_iso(NOW - timedelta(hours=13))}&to={_iso(NOW - timedelta(hours=1))}",
             token=self.read_secret,
         )
-        self.assertEqual([item["id"] for item in body["items"]], ["case_c", "case_d"])
+        self.assertEqual([item["id"] for item in body["items"]], ["case_d", "case_c"])
         status, body = _call(
             self.base,
             f"/cases?as_of={_iso(NOW)}&since={_iso(NOW - timedelta(hours=13))}",
             token=self.read_secret,
         )
-        self.assertEqual([item["id"] for item in body["items"]], ["case_c", "case_d"])
+        self.assertEqual([item["id"] for item in body["items"]], ["case_d", "case_c"])
 
         status, body = _call(self.base, f"/cases?as_of={_iso(NOW - timedelta(days=2, hours=23, minutes=30))}", token=self.read_secret)
         self.assertIn("case_a", [item["id"] for item in body["items"]])

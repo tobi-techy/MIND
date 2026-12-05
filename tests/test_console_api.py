@@ -16,7 +16,7 @@ from urllib import error, request
 import uvicorn
 
 from prior.api.app import create_app
-from prior.core.models import CheckBackReading, EvalSummary, RuleVersion
+from prior.core.models import CheckBackReading, EvalSummary, Heartbeat, RuleVersion
 from prior.store.sqlite import Store
 from prior.services.runner import run_due
 from tests.prior_factory import AGENT, case, claimed, outcome, rule, subject, utc
@@ -262,6 +262,51 @@ class ConsoleApiTests(unittest.TestCase):
         )
         return {"old": old, "proposed": proposed, "subject": subject_rule}
 
+    def test_health_reports_the_worker_cycle_and_what_it_left_behind(self) -> None:
+        self.store.record_case(case("case_a", NOW - timedelta(days=3)))
+        self.store.record_case(case("case_b", NOW - timedelta(days=3)))
+        self.store.record_outcome(outcome("case_a", NOW - timedelta(days=2)))
+        partial = outcome("case_b", NOW - timedelta(days=2)).model_copy(update={"status": "partially_settled"})
+        self.store.record_outcome(partial)
+        self.store.write_heartbeat(
+            Heartbeat(last_checkback_at=datetime.now(timezone.utc), last_distill_at=NOW - timedelta(hours=1), due=4),
+            now=NOW,
+        )
+
+        status, body = _call(self.base, "/health")
+
+        self.assertEqual(status, 200)
+        self.assertTrue(body["worker_alive"])
+        self.assertIsNotNone(body["last_cycle_at"])
+        self.assertEqual(body["cases_recorded"], 2)
+        self.assertEqual(body["cases_settled"], 1)
+        self.assertEqual(body["due"], 4)
+
+    def test_a_worker_that_stopped_shows_as_not_alive(self) -> None:
+        self.store.write_heartbeat(
+            Heartbeat(last_checkback_at=datetime.now(timezone.utc) - timedelta(hours=1)),
+            now=NOW,
+        )
+
+        status, body = _call(self.base, "/health")
+
+        self.assertEqual(status, 200)
+        self.assertFalse(body["worker_alive"])
+        self.assertIsNotNone(body["last_cycle_at"])
+
+    def test_the_newest_outcome_decides_whether_a_case_settled(self) -> None:
+        self.store.record_case(case("case_a", NOW - timedelta(days=3)))
+        self.store.record_outcome(outcome("case_a", NOW - timedelta(days=2), version=1))
+        self.store.record_outcome(
+            outcome("case_a", NOW - timedelta(days=1), version=2).model_copy(update={"status": "partially_settled"})
+        )
+
+        status, body = _call(self.base, "/health")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["cases_recorded"], 1)
+        self.assertEqual(body["cases_settled"], 0)
+
     def test_health_is_public_and_cors_preflight(self) -> None:
         status, body = _call(self.base, "/health")
         self.assertEqual(status, 200)
@@ -271,6 +316,11 @@ class ConsoleApiTests(unittest.TestCase):
                 "status",
                 "version",
                 "as_of",
+                "worker_alive",
+                "last_cycle_at",
+                "stale_after_seconds",
+                "cases_recorded",
+                "cases_settled",
                 "last_checkback_at",
                 "last_distill_at",
                 "due",
@@ -280,6 +330,10 @@ class ConsoleApiTests(unittest.TestCase):
         )
         self.assertIsNone(body["last_checkback_at"])
         self.assertIsNone(body["due"])
+        self.assertIsNone(body["worker_alive"])
+        self.assertIsNone(body["last_cycle_at"])
+        self.assertEqual(body["cases_recorded"], 0)
+        self.assertEqual(body["cases_settled"], 0)
         self.assertEqual(body["status"], "ok")
 
         status, body = _call(self.base, "/overview")

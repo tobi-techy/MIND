@@ -34,7 +34,10 @@ JUPITER_EVENTS = (
     "?status=resolved&category={category}&limit=50&start={start}&end={end}"
 )
 PREDICTION_CATEGORIES = ("crypto",)
-POLYMARKET_HISTORY = "https://clob.polymarket.com/prices-history?market={token}&interval=max&fidelity=60"
+POLYMARKET_HISTORY = (
+    "https://clob.polymarket.com/prices-history"
+    "?market={token}&startTs={start}&endTs={end}&fidelity=60"
+)
 POLYMARKET_EVENT = "https://polymarket.com/event/{slug}"
 COINGECKO_MARKETS = (
     "https://api.coingecko.com/api/v3/coins/markets"
@@ -55,6 +58,7 @@ GRID_START = date(2026, 9, 7)
 GRID_WEEKS = 13
 ENTRY_TOLERANCE = timedelta(hours=1)
 READ_TOLERANCE = timedelta(hours=2)
+MAX_PAGES = 512
 MIN_HISTORY_POINTS = 8
 HISTORY_DAYS = 7
 PREDICTION_HORIZON = "resolution"
@@ -166,7 +170,7 @@ def prediction_items(
         if not tokens:
             dropped["no_clob_token"] = dropped.get("no_clob_token", 0) + 1
             continue
-        history = _history(cache, tokens[0])
+        history = _history(cache, tokens[0], decided_at)
         points = _points(history)
         entry = _at_or_before(points, decided_at, ENTRY_TOLERANCE)
         dense = _between(points, decided_at - timedelta(days=HISTORY_DAYS), decided_at)
@@ -304,8 +308,8 @@ def _prediction_item(
     sources = (
         Source(
             kind="polymarket_price_history",
-            url=POLYMARKET_HISTORY.format(token=token),
-            fetched_at=cache.get(POLYMARKET_HISTORY.format(token=token), f"hist/{token}.json").fetched_at,
+            url=_history_url(token, decided_at),
+            fetched_at=cache.get(_history_url(token, decided_at), _history_path(token, decided_at)).fetched_at,
             observed_at=entry_at,
             used_for="decision",
         ),
@@ -518,7 +522,7 @@ def _events(
 def _category_events(cache: Cache, category: str) -> tuple[list[tuple[str, dict[str, Any]]], int]:
     events: list[tuple[str, dict[str, Any]]] = []
     read = 0
-    for page in range(64):
+    for page in range(MAX_PAGES):
         start = page * 50
         url = JUPITER_EVENTS.format(category=category, start=start, end=start + 50)
         try:
@@ -555,8 +559,27 @@ def _resolved_markets(
     return sorted(rows, key=lambda row: (_epoch(row[2]["resolveAt"]), row[2].get("marketId") or ""))
 
 
-def _history(cache: Cache, token: str) -> Any:
-    return cache.get(POLYMARKET_HISTORY.format(token=token), f"hist/{token}.json").body
+def _history_window(decided_at: datetime) -> tuple[int, int]:
+    """The series window ends at the decision instant: interval=max answers a trailing 30 days, not the market's life."""
+
+    return (
+        int((decided_at - timedelta(days=HISTORY_DAYS)).timestamp()),
+        int(decided_at.timestamp()),
+    )
+
+
+def _history_url(token: str, decided_at: datetime) -> str:
+    start, end = _history_window(decided_at)
+    return POLYMARKET_HISTORY.format(token=token, start=start, end=end)
+
+
+def _history_path(token: str, decided_at: datetime) -> str:
+    start, end = _history_window(decided_at)
+    return f"hist/{token}-{start}-{end}.json"
+
+
+def _history(cache: Cache, token: str, decided_at: datetime) -> Any:
+    return cache.get(_history_url(token, decided_at), _history_path(token, decided_at)).body
 
 
 def _points(body: Any) -> tuple[tuple[datetime, float], ...]:

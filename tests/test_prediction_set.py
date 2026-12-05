@@ -13,7 +13,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-from evals.build import Cache, prediction_items
+from evals.build import Cache, _history_path, prediction_items
 
 RESOLVE = "2026-11-20T12:00:00Z"
 OPENED = "2026-10-01T00:00:00Z"
@@ -39,6 +39,10 @@ def market(name: str, *, result: str = "yes", opened: str = OPENED, resolve: str
         "provider": "polymarket",
         "rulesPrimary": f"{name} resolves",
     }
+
+
+def history_name(token: str) -> str:
+    return _history_path(token, epoch(RESOLVE) - timedelta(hours=24))
 
 
 def hourly(token: str, *, count: int = 30, price: float = 0.42):
@@ -85,7 +89,7 @@ class PredictionSetTests(unittest.TestCase):
         self.page("crypto", [market("yes-crypto")])
         self.page("sports", [market("yes-sports", result="no")])
         for token in ("tok-yes-crypto", "tok-yes-sports"):
-            self.write(f"hist/{token}.json", hourly(token))
+            self.write(history_name(token), hourly(token))
 
         items, notes = self.build(["crypto", "sports"])
 
@@ -96,7 +100,7 @@ class PredictionSetTests(unittest.TestCase):
 
     def test_a_case_is_decided_24h_before_it_resolves_and_sees_only_earlier_prices(self) -> None:
         self.page("crypto", [market("yes-crypto")])
-        self.write("hist/tok-yes-crypto.json", hourly("tok-yes-crypto"))
+        self.write(history_name("tok-yes-crypto"), hourly("tok-yes-crypto"))
 
         (item,), _ = self.build(["crypto"])
         case = item.case
@@ -110,8 +114,8 @@ class PredictionSetTests(unittest.TestCase):
 
     def test_a_market_without_a_price_series_is_dropped_and_named(self) -> None:
         self.page("crypto", [market("yes-priced"), market("no-series")])
-        self.write("hist/tok-yes-priced.json", hourly("tok-yes-priced"))
-        self.write("hist/tok-no-series.json", {"history": []})
+        self.write(history_name("tok-yes-priced"), hourly("tok-yes-priced"))
+        self.write(history_name("tok-no-series"), {"history": []})
 
         items, notes = self.build(["crypto"])
 
@@ -121,8 +125,8 @@ class PredictionSetTests(unittest.TestCase):
     def test_a_market_that_opened_after_the_cutoff_is_dropped_and_named(self) -> None:
         late = (epoch(RESOLVE) - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.page("crypto", [market("yes-priced"), market("opened-late", opened=late)])
-        self.write("hist/tok-yes-priced.json", hourly("tok-yes-priced"))
-        self.write("hist/tok-opened-late.json", hourly("tok-opened-late"))
+        self.write(history_name("tok-yes-priced"), hourly("tok-yes-priced"))
+        self.write(history_name("tok-opened-late"), hourly("tok-opened-late"))
 
         items, notes = self.build(["crypto"])
 
@@ -138,7 +142,7 @@ class PredictionSetTests(unittest.TestCase):
                 {**market("no-result"), "result": None},
             ],
         )
-        self.write("hist/tok-yes-priced.json", hourly("tok-yes-priced"))
+        self.write(history_name("tok-yes-priced"), hourly("tok-yes-priced"))
 
         items, notes = self.build(["crypto"])
 

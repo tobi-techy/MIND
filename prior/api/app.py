@@ -15,6 +15,9 @@ from prior.services.bootstrap import bootstrap_admin_key
 from prior.store.sqlite import Store
 
 
+DEFAULT_CONSOLE_ORIGIN = "http://localhost:3000"
+
+
 def create_app(store: Store) -> FastAPI:
     app = FastAPI(title="Prior", version="0.1.0")
     app.state.store = store
@@ -58,5 +61,6 @@ def create_app(store: Store) -> FastAPI:
 
 
 def _console_origins() -> list[str]:
-    configured = os.environ.get("PRIOR_CONSOLE_ORIGIN") or "http://localhost:3000"
-    return [origin.strip() for origin in configured.split(",") if origin.strip()]
+    configured = os.environ.get("PRIOR_CONSOLE_ORIGIN") or DEFAULT_CONSOLE_ORIGIN
+    origins = [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    return origins or [DEFAULT_CONSOLE_ORIGIN]

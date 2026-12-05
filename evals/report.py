@@ -810,12 +810,56 @@ def _window_table(report: Report) -> str:
     for agent in report.agents:
         lines.extend(_window_rows(agent))
     lines.append("")
+    lines.extend(_mechanism(report))
+    lines.append("")
     lines.append(
         "The cut is the walk's own: the last 20% of each set by decision time, so no other week range was tried "
         "and none was chosen to move a sign. A thin held-out tail resamples over few blocks, so its interval is wide "
         "for that reason and not because the arms are close."
     )
     return "\n".join(lines)
+
+
+def _mechanism(report: Report) -> list[str]:
+    """Say under the table what produced each number, so a zero reads as a result and not a missing row."""
+
+    lines: list[str] = []
+    for index, agent in enumerate(report.agents):
+        if index:
+            lines.append("")
+        treatment = agent.arm(TREATMENT)
+        priced = (
+            f"the gate priced {treatment.candidates} "
+            f"{_plural(treatment.candidates, 'condition')} for `{TREATMENT}` and refused {treatment.refusal_count}"
+        )
+        if not agent.changes:
+            lines.append(
+                f"`{agent.agent_id}`: {priced}, so no rule was adopted and all five arms take the same decision "
+                f"on all {agent.cases} cases. The search is priced per condition, and {agent.cases} cases do not buy "
+                f"one that clears the gate: {_number(agent.delta.delta)} over {_blocks(_whole_blocks(agent))} is what "
+                f"a walk reads when nothing moved, not a figure that failed to compute."
+            )
+        else:
+            lines.append(
+                f"`{agent.agent_id}`: {priced}, so no rule survives the gate and every one of the "
+                f"{len(agent.changes)} decisions that differ is a refusal, {_refused_kinds(agent)}. "
+                f"{_number(agent.delta.delta)} lies inside "
+                f"{_interval(agent.delta.ci_low, agent.delta.ci_high)}, so this set does not separate the arms."
+            )
+    return lines
+
+
+def _refused_kinds(agent: AgentReads) -> str:
+    """Name the layers that refused, by how many cases each took, so the mechanism line is checkable."""
+
+    counted: dict[str, int] = {}
+    for blame in agent.blames:
+        name = blame.refused_by or "nothing"
+        counted[name] = counted.get(name, 0) + 1
+    if not counted:
+        return "none named"
+    ordered = sorted(counted.items(), key=lambda pair: (-pair[1], pair[0]))
+    return ", ".join(f"`{name}` on {count}" for name, count in ordered)
 
 
 def _window_rows(agent: AgentReads) -> list[str]:
@@ -992,9 +1036,10 @@ def _refusal_split(agent: AgentReads) -> str:
     if text:
         text += "."
     if skips.test_mean_excess is not None:
+        turned = "avoided that loss" if skips.test_mean_excess < 0 else "gave that gain up"
         text += (
             f" The {skips.test_skipped} cases it refused in the held-out weeks returned a mean "
-            f"{_number(skips.test_mean_excess)}% per case, which is what refusing them gave up."
+            f"{_number(skips.test_mean_excess)}% per case, so on that tail the skip {turned} on average."
         )
     rule = held.rules[0] if held is not None and held.rules else None
     if rule is not None and held is not None and held.cases == skips.test_cases:

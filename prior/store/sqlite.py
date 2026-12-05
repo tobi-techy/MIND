@@ -559,10 +559,102 @@ class Store:
         return tuple(due)
 
     def case_checkbacks(self, case_id: str) -> tuple[CheckBack, ...]:
-        return tuple(item for item in self._load_checkbacks() if item.case_id == case_id)
+        return self._load_checkbacks((case_id,))
 
     def checkback_readings(self, checkback_id: str) -> tuple[CheckBackReading, ...]:
         return tuple(row for row in self._load_readings() if row.checkback_id == checkback_id)
+
+    def agent_checkbacks(
+        self,
+        as_of: datetime,
+        agent_id: str,
+        *,
+        status: str | None = None,
+        horizon: str | None = None,
+        case_id: str | None = None,
+        overdue: bool = False,
+        order: str = "due_at_asc",
+    ) -> tuple[CheckBack, ...]:
+        """Visible check-backs for one agent, filtered and ordered in SQL, statuses as of `as_of`.
+
+        Each row is merged with its latest reading at or before `as_of`, the same way
+        `_decorate_case` merges them, so a settled check-back's `known_at` is its read time.
+        """
+        cutoff = as_utc(as_of).isoformat()
+        ordering = {
+            "due_at_asc": "cb.due_at ASC, cb.id ASC",
+            "due_at_desc": "cb.due_at DESC, cb.id ASC",
+            "known_at_asc": "COALESCE(r.known_at, cb.known_at) ASC, cb.id ASC",
+            "known_at_desc": "COALESCE(r.known_at, cb.known_at) DESC, cb.id ASC",
+        }[order]
+        rows = self._conn.execute(
+            f"""
+            SELECT cb.payload AS payload, r.payload AS reading
+            FROM checkbacks cb
+            JOIN cases c ON c.id = cb.case_id
+            LEFT JOIN checkback_readings r ON r.id = (
+                SELECT r2.id FROM checkback_readings r2
+                WHERE r2.checkback_id = cb.id AND r2.known_at <= ?
+                ORDER BY r2.known_at DESC, r2.id DESC
+                LIMIT 1
+            )
+            WHERE json_extract(c.payload, '$.agent_id') = ?
+              AND cb.known_at <= ?
+              AND (? IS NULL OR cb.horizon = ?)
+              AND (? IS NULL OR cb.case_id = ?)
+              AND (? IS NULL OR COALESCE(json_extract(r.payload, '$.status'), json_extract(cb.payload, '$.status'), 'pending') = ?)
+              AND (? = 0 OR (COALESCE(json_extract(r.payload, '$.status'), json_extract(cb.payload, '$.status'), 'pending') = 'pending' AND cb.due_at < ?))
+            ORDER BY {ordering}
+            """,
+            (
+                cutoff,
+                agent_id,
+                cutoff,
+                horizon,
+                horizon,
+                case_id,
+                case_id,
+                status,
+                status,
+                int(overdue),
+                cutoff,
+            ),
+        ).fetchall()
+        return tuple(
+            apply_reading(
+                CheckBack.model_validate_json(row["payload"]),
+                None if row["reading"] is None else CheckBackReading.model_validate_json(row["reading"]),
+            )
+            for row in rows
+        )
+
+    def cases_by_id(self, case_ids: Sequence[str], as_of: datetime) -> dict[str, Case]:
+        """The named cases only, decorated at `as_of` (outcome, check-backs, execution, warnings)."""
+        wanted = tuple(dict.fromkeys(case_ids))
+        if not wanted:
+            return {}
+        cutoff = as_utc(as_of)
+        marks = ",".join("?" for _ in wanted)
+        cases = tuple(
+            Case.model_validate_json(row["payload"])
+            for row in self._conn.execute(f"SELECT payload FROM cases WHERE id IN ({marks})", wanted)
+        )
+        outcomes = tuple(
+            Outcome.model_validate_json(row["payload"])
+            for row in self._conn.execute(f"SELECT payload FROM outcomes WHERE case_id IN ({marks})", wanted)
+        )
+        view = visible_at(
+            {"cases": cases, "outcomes": outcomes, "rule_versions": (), "subjects": ()}, cutoff
+        )
+        checkbacks = self._checkbacks_by_case(wanted)
+        readings = self._readings_by_checkback(wanted)
+        warnings = self._warnings_by_case(wanted)
+        return {
+            case.id: self._decorate_case(
+                case, cutoff, checkbacks=checkbacks, readings=readings, warnings=warnings
+            )
+            for case in view.cases
+        }
 
     def append_checkback_reading(self, reading: CheckBackReading) -> None:
         if reading.known_at < reading.due_at:
@@ -936,21 +1028,26 @@ class Store:
             ),
         )
 
-    def _checkbacks_by_case(self) -> dict[str, list[CheckBack]]:
+    def _checkbacks_by_case(self, case_ids: Sequence[str] | None = None) -> dict[str, list[CheckBack]]:
         grouped: dict[str, list[CheckBack]] = {}
-        for item in self._load_checkbacks():
+        for item in self._load_checkbacks(case_ids):
             grouped.setdefault(item.case_id, []).append(item)
         return grouped
 
-    def _readings_by_checkback(self) -> dict[str, list[CheckBackReading]]:
+    def _readings_by_checkback(
+        self, case_ids: Sequence[str] | None = None
+    ) -> dict[str, list[CheckBackReading]]:
         grouped: dict[str, list[CheckBackReading]] = {}
-        for row in self._load_readings():
+        for row in self._load_readings(case_ids):
             grouped.setdefault(row.checkback_id, []).append(row)
         return grouped
 
-    def _warnings_by_case(self) -> dict[str, list[CaseWarning]]:
+    def _warnings_by_case(self, case_ids: Sequence[str] | None = None) -> dict[str, list[CaseWarning]]:
         rows = self._conn.execute(
-            "SELECT payload FROM case_warnings ORDER BY known_at, id"
+            "SELECT payload FROM case_warnings"
+            + ("" if case_ids is None else f" WHERE case_id IN ({','.join('?' for _ in case_ids)})")
+            + " ORDER BY known_at, id",
+            () if case_ids is None else tuple(case_ids),
         ).fetchall()
         grouped: dict[str, list[CaseWarning]] = {}
         for row in rows:
@@ -977,24 +1074,8 @@ class Store:
             item_readings = [
                 row for row in readings.get(item.id, ()) if row.known_at <= cutoff
             ]
-            if not item_readings:
-                visible_checkbacks.append(item)
-                continue
-            latest = item_readings[-1]
             visible_checkbacks.append(
-                item.model_copy(
-                    update={
-                        "status": latest.status,
-                        "known_at": latest.known_at,
-                        "price_usd": latest.price_usd,
-                        "liquidity_usd": latest.liquidity_usd,
-                        "sol_price_usd": latest.sol_price_usd,
-                        "resolution": latest.resolution,
-                        "source": latest.source,
-                        "attempts": latest.attempts,
-                        "error": latest.error,
-                    }
-                )
+                apply_reading(item, item_readings[-1] if item_readings else None)
             )
         execution = self._execution_at(case.id, cutoff)
         visible_warnings = tuple(
@@ -1037,16 +1118,46 @@ class Store:
             closed.append(rule.model_copy(update={"valid_to": earliest.at, "status": status}))
         return tuple(closed)
 
-    def _load_checkbacks(self) -> tuple[CheckBack, ...]:
-        rows = self._conn.execute("SELECT payload FROM checkbacks").fetchall()
+    def _load_checkbacks(self, case_ids: Sequence[str] | None = None) -> tuple[CheckBack, ...]:
+        rows = self._conn.execute(
+            "SELECT payload FROM checkbacks"
+            + ("" if case_ids is None else f" WHERE case_id IN ({','.join('?' for _ in case_ids)})"),
+            () if case_ids is None else tuple(case_ids),
+        ).fetchall()
         return tuple(CheckBack.model_validate_json(row["payload"]) for row in rows)
 
-    def _load_readings(self) -> tuple[CheckBackReading, ...]:
+    def _load_readings(self, case_ids: Sequence[str] | None = None) -> tuple[CheckBackReading, ...]:
         rows = self._conn.execute(
-            "SELECT payload FROM checkback_readings ORDER BY known_at, id"
+            "SELECT payload FROM checkback_readings"
+            + (
+                ""
+                if case_ids is None
+                else f" WHERE checkback_id IN (SELECT id FROM checkbacks WHERE case_id IN ({','.join('?' for _ in case_ids)}))"
+            )
+            + " ORDER BY known_at, id",
+            () if case_ids is None else tuple(case_ids),
         ).fetchall()
         return tuple(CheckBackReading.model_validate_json(row["payload"]) for row in rows)
 
     def _load_rule_changes(self) -> tuple[RuleChange, ...]:
         rows = self._conn.execute("SELECT payload FROM rule_changes").fetchall()
         return tuple(RuleChange.model_validate_json(row["payload"]) for row in rows)
+
+
+def apply_reading(item: CheckBack, reading: CheckBackReading | None) -> CheckBack:
+    """A check-back with its latest reading's status, read time and prices applied."""
+    if reading is None:
+        return item
+    return item.model_copy(
+        update={
+            "status": reading.status,
+            "known_at": reading.known_at,
+            "price_usd": reading.price_usd,
+            "liquidity_usd": reading.liquidity_usd,
+            "sol_price_usd": reading.sol_price_usd,
+            "resolution": reading.resolution,
+            "source": reading.source,
+            "attempts": reading.attempts,
+            "error": reading.error,
+        }
+    )

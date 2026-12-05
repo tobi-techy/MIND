@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -38,6 +39,20 @@ class CaseStore(Protocol):
     def due_checkbacks(self, now: datetime) -> tuple[CheckBack, ...]: ...
 
     def case_checkbacks(self, case_id: str) -> tuple[CheckBack, ...]: ...
+
+    def agent_checkbacks(
+        self,
+        as_of: datetime,
+        agent_id: str,
+        *,
+        status: str | None = None,
+        horizon: str | None = None,
+        case_id: str | None = None,
+        overdue: bool = False,
+        order: str = "due_at_asc",
+    ) -> tuple[CheckBack, ...]: ...
+
+    def cases_by_id(self, case_ids: Sequence[str], as_of: datetime) -> dict[str, Case]: ...
 
     def checkback_readings(self, checkback_id: str) -> tuple[CheckBackReading, ...]: ...
 

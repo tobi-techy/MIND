@@ -67,6 +67,16 @@ class CaseStore(Protocol):
 
     def get_case(self, case_id: str, as_of: datetime) -> Case | None: ...
 
+    def record_recall_trace(
+        self,
+        trace_id: str,
+        case_id: str,
+        known_at: datetime,
+        payload: dict[str, object],
+    ) -> None: ...
+
+    def recall_trace(self, case_id: str, as_of: datetime) -> dict[str, object] | None: ...
+
     def issue_key(
         self,
         *,

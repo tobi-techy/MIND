@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import sqlite3
 from collections.abc import Sequence
@@ -29,7 +30,7 @@ from prior.core.models import (
     Subject,
     warning_id,
 )
-from prior.core.time import VisibleAt, as_utc, visible_at
+from prior.core.time import VisibleAt, as_utc, format_utc, visible_at
 from prior.services.checkback import MAX_ATTEMPTS, schedule_checkbacks
 
 SETTLE_NO_ATTRIBUTION = "outcome settled without attribution"
@@ -174,6 +175,12 @@ CREATE TABLE IF NOT EXISTS replay_audits (
     known_at TEXT NOT NULL,
     store_version INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recall_traces (
+    trace_id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cases_seen (id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes_seen (
     case_id TEXT NOT NULL,
@@ -196,6 +203,7 @@ CREATE INDEX IF NOT EXISTS rules_known_at ON rule_versions(known_at);
 CREATE INDEX IF NOT EXISTS calls_agent ON api_calls(agent_id, known_at);
 CREATE INDEX IF NOT EXISTS calls_key ON api_calls(key_id, known_at);
 CREATE INDEX IF NOT EXISTS rule_changes_version ON rule_changes(rule_version_id);
+CREATE INDEX IF NOT EXISTS recall_traces_case ON recall_traces(case_id, known_at);
 """
 
 _APPEND_ONLY = (
@@ -223,6 +231,8 @@ _APPEND_ONLY = (
     ("evals_no_delete", "eval_reports", "DELETE"),
     ("api_calls_no_update", "api_calls", "UPDATE"),
     ("api_calls_no_delete", "api_calls", "DELETE"),
+    ("traces_no_update", "recall_traces", "UPDATE"),
+    ("traces_no_delete", "recall_traces", "DELETE"),
 )
 
 
@@ -964,6 +974,33 @@ class Store:
             (int(limit),),
         ).fetchall()
         return tuple(row["id"] for row in rows)
+
+    def record_recall_trace(
+        self,
+        trace_id: str,
+        case_id: str,
+        known_at: datetime,
+        payload: dict[str, Any],
+    ) -> None:
+        """One timeline per trace id, known when its case is known."""
+        self._conn.execute(
+            "INSERT OR IGNORE INTO recall_traces (trace_id, case_id, known_at, payload) VALUES (?, ?, ?, ?)",
+            (trace_id, case_id, format_utc(as_utc(known_at)), json.dumps(payload, default=str)),
+        )
+        self._commit()
+
+    def recall_trace(self, case_id: str, as_of: datetime) -> dict[str, Any] | None:
+        """The newest timeline for the case that was already known at the cutoff."""
+        row = self._conn.execute(
+            """
+            SELECT payload FROM recall_traces
+            WHERE case_id = ? AND julianday(known_at) <= julianday(?)
+            ORDER BY known_at DESC, trace_id DESC
+            LIMIT 1
+            """,
+            (case_id, format_utc(as_utc(as_of))),
+        ).fetchone()
+        return None if row is None else json.loads(row["payload"])
 
     def get_rule(self, rule_id: str) -> RuleVersion:
         matched = [rule for rule in self._load_rules() if rule.id == rule_id or rule.handle == rule_id]

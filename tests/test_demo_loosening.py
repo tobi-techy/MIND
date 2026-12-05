@@ -16,6 +16,8 @@ from scripts.demo.loosening import (
     Memory,
     Missing,
     Stats,
+    _day_end,
+    _instant,
     _leaf_value,
     _need,
     _read,
@@ -126,6 +128,13 @@ class DeltaTest(unittest.TestCase):
         self.assertLessEqual(found.low or 0.0, found.value or 0.0)
         self.assertGreaterEqual(found.high or 0.0, found.value or 0.0)
 
+    def test_a_single_decision_day_states_no_interval(self):
+        cases = [blamed(f"c{index}", utc(2026, 11, 23), taken=float(index)) for index in range(4)]
+        found = delta(cases, seed=0)
+        self.assertEqual((found.n, found.days), (4, 1))
+        self.assertIsNone(found.low)
+        self.assertIsNone(found.high)
+
     def test_the_same_seed_gives_the_same_interval(self):
         cases = [blamed(f"c{index}", utc(2026, 11, 23) + timedelta(days=index), taken=float(index)) for index in range(6)]
         self.assertEqual(delta(cases, seed=3), delta(cases, seed=3))
@@ -213,6 +222,10 @@ class NeedTest(unittest.TestCase):
     def test_no_interval_is_named(self):
         self.assertTrue(any("no interval" in problem for problem in _need(self.loosening(delta=Delta(1.0, None, None, 1)))))
 
+    def test_one_decision_day_without_an_interval_is_not_a_gap(self):
+        found = self.loosening(delta=Delta(2.0, None, None, 2, 1))
+        self.assertEqual(_need(found), ())
+
     def test_an_unpriced_admitted_trade_is_named(self):
         unpriced = blamed("c", utc(2026, 11, 23), taken=None, points=200.0)
         self.assertTrue(
@@ -230,6 +243,15 @@ class AttemptTest(unittest.TestCase):
         self.assertFalse(made.held)
         self.assertIsNone(made.loosening)
         self.assertIn("accepted no rule", made.missing[0])
+
+
+class PinTest(unittest.TestCase):
+    def test_a_bare_date_is_utc_midnight(self):
+        self.assertEqual(_instant("2026-11-23"), utc(2026, 11, 23))
+        self.assertEqual(_instant("2026-11-23T00:00:00Z"), utc(2026, 11, 23))
+
+    def test_the_pinned_window_closes_at_the_end_of_the_cutoff_day(self):
+        self.assertEqual(_day_end(utc(2026, 11, 23)), utc(2026, 11, 24))
 
 
 class RenderTest(unittest.TestCase):
@@ -271,6 +293,38 @@ class RenderTest(unittest.TestCase):
         self.assertIn("R-1-loose at 2026-12-02T00:00:00Z", text)
         self.assertIn("threshold\t163.7500\tfrom\t131.0000", text)
         self.assertIn("paired delta\t9.0000\tlow\t8.0000\thigh\t10.0000\tn\t1", text)
+
+    def test_the_window_line_counts_the_decision_days_the_refusals_span(self):
+        one_day = render(self.findings(self.found()))
+        self.assertIn("window\t1 decision day after the cutoff\t2026-11-23", one_day)
+        two_days = self.found()
+        later = blamed("later", utc(2026, 11, 30), taken=3.0, benchmark=1.0, points=200.0)
+        both = Loosening(
+            parent=two_days.parent,
+            loosened=two_days.loosened,
+            at=two_days.at,
+            refused=two_days.refused + (later,),
+            admitted=two_days.admitted + (later,),
+            still=two_days.still,
+            delta=Delta(9.0, 8.0, 10.0, 2, 2),
+        )
+        text = render(self.findings(both))
+        self.assertIn("window\t2 decision days after the cutoff\t2026-11-23, 2026-11-30", text)
+
+    def test_one_decision_day_prints_no_interval_and_says_why(self):
+        found = self.found()
+        single = Loosening(
+            parent=found.parent,
+            loosened=found.loosened,
+            at=found.at,
+            refused=found.refused,
+            admitted=found.admitted,
+            still=found.still,
+            delta=Delta(9.0, None, None, 1, 1),
+        )
+        text = render(self.findings(single))
+        self.assertIn("paired delta\t9.0000\tlow\t-\thigh\t-\tn\t1", text)
+        self.assertIn("bootstrapped over one block and no interval is printed rather than a zero-width one", text)
 
     def test_a_run_without_a_loosening_is_refused(self):
         with self.assertRaises(Missing):

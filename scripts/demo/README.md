@@ -243,7 +243,7 @@ end, from one run it makes itself.
 ```sh
 python -m scripts.demo.loosening                 # the whole sequence, on the replay set
 python -m scripts.demo.loosening --json          # every figure, machine readable
-python -m scripts.demo.loosening --adopt-at 2026-11-23T00:00:00Z
+python -m scripts.demo.loosening --cutoff 2026-11-23   # one cohort: adopt there, read that day only
 ```
 
 It walks `evals/dataset.json` in decision order with an empty memory, then at a
@@ -263,6 +263,13 @@ against missed, in its `skipped_excess` statistic; the loosened handle with the
 threshold it moved from and to and the cases it cites; the trades it admits with
 their returns and the paired delta against a parent arm that skipped at zero,
 bootstrapped over decision days; and the trades it still refuses.
+
+`--cutoff` pins the grid to one cutoff and closes the forward window at the end of
+its decision day, so the refusals are one cohort: the day the rule was adopted, not
+every day it stayed live. The default reads both decision days the rule spanned, so
+the same rule shows fewer refusals pinned than unpinned; the header's window line
+states which of the two a run is. A pinned run covers one decision day, so the block resample has a single block and
+the command prints no paired interval rather than a zero-width one.
 
 No figure is typed in. The handles, thresholds, evidence ids, case ids and returns
 are read from the rules the gate wrote and the settlements the walk produced, and

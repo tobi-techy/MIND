@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.metadata import version
 from datetime import timedelta
 from urllib import error, request
 
@@ -71,7 +72,7 @@ class WhoamiTests(unittest.TestCase):
         self.assertEqual(body["key"]["env"], "test")
         self.assertEqual(sorted(body["key"]["scopes"]), ["read"])
         self.assertEqual(body["plan"], {"id": "dev", "name": "Developer"})
-        self.assertEqual(body["server"]["version"], "0.1.0")
+        self.assertEqual(body["server"]["version"], version("prior-sdk"))
         self.assertTrue(body["server"]["as_of"].endswith("Z"))
 
     def test_whoami_agent_counts_match_cases(self) -> None:

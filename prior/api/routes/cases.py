@@ -140,16 +140,16 @@ def _pnl(case: Case) -> float | None:
 
 
 def get_case(ctx: Context, case_id: str) -> JSONResponse:
-    cutoff = as_of(ctx.query)
-    for case in ctx.store.cases(cutoff):
-        if case.id == case_id and case.agent_id == ctx.agent_id:
-            return JSONResponse(case_out(case))
-    raise PriorError("not_found", f"no case {case_id}")
+    found = ctx.store.get_case(case_id, as_of(ctx.query))
+    if found is None or found.agent_id != ctx.agent_id:
+        raise PriorError("not_found", f"no case {case_id}")
+    return JSONResponse(case_out(found))
 
 
 def get_lineage(ctx: Context, case_id: str) -> JSONResponse:
     cutoff = as_of(ctx.query)
-    if not any(case.id == case_id and case.agent_id == ctx.agent_id for case in ctx.store.cases(cutoff)):
+    found = ctx.store.get_case(case_id, cutoff)
+    if found is None or found.agent_id != ctx.agent_id:
         raise PriorError("not_found", f"no case {case_id}")
     audit = replay(ctx.store, case_id)
     items = [obj.model_dump(mode="json") for obj in audit.objects if obj.known_at <= cutoff]

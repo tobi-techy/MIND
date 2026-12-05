@@ -21,7 +21,15 @@ scores each fired case as holding nothing against the benchmark, which is the
 convention `benchmark.attribute` already uses for a real skip. Screening the
 entries' own excess cannot justify a skip at all when the policy bets the side
 the benchmark holds, because that excess is zero by construction, win or lose.
-Both statistics are kept on the screen, so a report can say which one rejected.
+A take-side playbook claims the opposite - that taking pays in the cases it
+fires - so it is screened on `taken`, the realized excess of the entries, the
+same number the skip statistic turns into its own sign. All three are kept on
+the screen, so a report can say which one rejected.
+
+A candidate whose fired set is most of the book is no hypothesis about this
+book: it says the arm should behave one way everywhere. The blanket guard
+rejects it, discovery candidate and loosening alike, and names the share in the
+screen's reason so a report can print the candidate that got that close.
 
 Every rejection is recorded with the reason it happened, so a run that proposes
 nothing says which gate held it back.
@@ -54,7 +62,9 @@ CONFIDENCE = 0.95
 LUCK_WEIGHT = 0.5
 REALIZED = "realized"
 SKIPPED = "skipped"
-STATISTICS = (REALIZED, SKIPPED)
+TAKEN = "taken"
+STATISTICS = (REALIZED, SKIPPED, TAKEN)
+BLANKET_FRACTION = 0.8
 LUCKY = ("good_decision_bad_outcome", "bad_decision_good_outcome")
 
 
@@ -66,7 +76,8 @@ class Stats:
     weight at situation size, so cases that repeat one situation are one sample
     and a lucky outcome is half of one. `mean_edge` and the interval are in
     percent, signed the way the candidate claims: a realized edge is support at
-    or below zero, a skipped edge at or above it. `crosses_zero` is the gate: an
+    or below zero for a skip, a skipped edge at or above zero, and a taken edge
+    at or above zero for a playbook that takes. `crosses_zero` is the gate: an
     edge whose interval includes zero is not an edge.
     """
 
@@ -211,11 +222,17 @@ def _edge(case: Case, statistic: str) -> float | None:
 
 
 def claims_edge(value: float | None, statistic: str) -> bool:
-    """True when the value points the way this candidate claims an edge does."""
+    """True when the value points the way this candidate claims an edge does.
+
+    A skip and a take both claim the same sign on a number that means opposite
+    things: skipping beats the benchmark above zero, taking beats it above zero.
+    Only the counterfactual statistic flips, because its edge is what the skip
+    forgoes.
+    """
 
     if value is None:
         return False
-    return value > 0 if statistic == SKIPPED else value < 0
+    return value < 0 if statistic == REALIZED else value > 0
 
 
 def stats(
@@ -353,6 +370,7 @@ class Gate:
         self._candidates: list[Candidate] = []
         self._screens: tuple[Screen, ...] | None = None
         self._priced: dict[tuple[tuple[str, ...], str], Stats] = {}
+        self._observed: dict[str, int] = {}
 
     @property
     def candidates_tried(self) -> int:
@@ -449,6 +467,22 @@ class Gate:
                     screens[index] = replace(screen, q_value=q_value)
         return tuple(screens)
 
+    def _observations(self, statistic: str) -> int:
+        """How many cases a discovery candidate can fire: the observations of the rule.
+
+        A skip carries the benchmark's return rather than an observation of the
+        rule, so it never enters a discovery candidate's fired set. The blanket
+        share is measured against the same set, or an arm that has skipped much
+        of the book would let a rule covering every remaining case read as a
+        hypothesis about the book.
+        """
+
+        count = self._observed.get(statistic)
+        if count is None:
+            count = sum(1 for case in self._cases if case.action != "skip" and _edge(case, statistic) is not None)
+            self._observed[statistic] = count
+        return count
+
     def _priced_stats(self, fired: tuple[Case, ...], statistic: str) -> Stats:
         """One statistic over one fired set, priced once however many conditions fire it.
 
@@ -475,6 +509,10 @@ class Gate:
             held = tuple(case for case in fired if case.id in self._holdout_ids)
             in_holdout = self._priced_stats(held, statistic)
         rejected: list[str] = []
+        if fired:
+            book = self._observations(statistic) if candidate.family else len(self._cases)
+            if len(fired) > BLANKET_FRACTION * book:
+                rejected.append(f"blanket:{len(fired)}/{book}")
         if text_contradicts(candidate.text, candidate.condition):
             rejected.append("text")
         if candidate.undoings < 1:

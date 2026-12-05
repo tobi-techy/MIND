@@ -197,7 +197,9 @@ class InductionTests(unittest.TestCase):
         situations, above the ten a holdout needs, and the proposal is the
         threshold the evidence shares. Every fact the losses share is priced as
         a candidate of its own, so the family is the facts on offer, not one
-        condition the derivation picked before the correction saw anything.
+        condition the derivation picked before the correction saw anything. The
+        floor the whole book of losses shares fires all forty and is refused as
+        a blanket; the narrower cut the same fact supports is the proposal.
         """
 
         pairs = [self._loss(f"loss_{index}", index, facts=self._spread(index)) for index in range(40)]
@@ -206,20 +208,26 @@ class InductionTests(unittest.TestCase):
         self.addCleanup(store.close)
         self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
-        self.assertEqual(result.family, 1)
+        self.assertEqual(result.family, 4)
         self.assertEqual(result.candidates_tried, result.family)
         self.assertEqual(len(result.proposed), 1)
         version = result.proposed[0]
         self.assertEqual(version.status, "proposed")
         self.assertEqual(version.effect.type, "skip")
         self.assertEqual(version.agent_id, AGENT)
-        self.assertEqual(version.handle, "R-liquidity_usd-ge-20000")
-        self.assertEqual(version.condition, {"all": [{"fact": "liquidity_usd", "op": ">=", "value": 20000.0}]})
+        self.assertEqual(version.handle, "R-liquidity_usd-ge-25000")
+        self.assertEqual(version.condition, {"all": [{"fact": "liquidity_usd", "op": ">=", "value": 25000.0}]})
         self.assertIn("liquidity_usd", version.text)
+        blanket = {screen.handle: screen for screen in result.screened}["R-liquidity_usd-ge-20000"]
+        self.assertEqual(blanket.rejected[0], f"blanket:{blanket.stats.fired}/{len(result.considered)}")
         train, _ = split(result.considered)
         self.assertEqual(
             set(version.evidence),
-            {item.id for item in train if item.outcome.attribution.decision_return_pct < 0},
+            {
+                item.id
+                for item in train
+                if item.outcome.attribution.decision_return_pct < 0 and item.snapshot.facts["liquidity_usd"] >= 25000
+            },
         )
         self.assertEqual([item.status for item in store.rule_versions(LATER)], ["proposed"])
 
@@ -230,7 +238,11 @@ class InductionTests(unittest.TestCase):
         recorded excess is exactly zero and no condition on this book can claim
         an edge from the excess the entries wrote down. Scored as the skip it
         proposes, the same entries would have held nothing against a benchmark
-        that fell a hundred points, and the run proposes.
+        that fell a hundred points, and the run proposes. Twenty flat cases sit
+        below the floor the favourites share, so the floor fires forty of the
+        sixty-eight considered cases and is not a blanket, and the one band
+        above it holds fewer than the minimum evidence, so no narrower cut of
+        the same fact is derivable.
         """
 
         pairs = [
@@ -243,11 +255,29 @@ class InductionTests(unittest.TestCase):
                 excess=0.0,
                 benchmark=-100.0,
                 decision_return_pct=-100.0,
-                facts=self._spread(index),
+                facts={
+                    "top10_holders_pct": 60 + 5 * (index % 7),
+                    "liquidity_usd": self._LIQUIDITY[0] if index < 33 else self._LIQUIDITY[-1],
+                    "sol_price_usd": self._SOL[index % len(self._SOL)],
+                    "price_usd": 1,
+                },
             )
             for index in range(40)
         ]
         pairs += [self._win(f"win_{index}", 40 + index, facts=self._below(index)) for index in range(8)]
+        pairs += [
+            self._pair(
+                f"flat_{index}",
+                48 + index,
+                action="buy",
+                label="flat",
+                pnl_usd=0.0,
+                excess=0.0,
+                decision_return_pct=0.0,
+                facts=self._below(index % len(self._SOL)),
+            )
+            for index in range(20)
+        ]
         store = Store(self.path)
         self.addCleanup(store.close)
         self._record(store, pairs)
@@ -277,8 +307,10 @@ class InductionTests(unittest.TestCase):
         facts, so the split leaves zero situations to test and the gate refuses
         even though forty non-skip cases look like plenty. The fired count stays
         at the eight losses that actually matched. The skips sit below the
-        liquidity the losses share, so one condition covers the losses and the
-        candidate is priced rather than skipped over.
+        liquidity the losses share, so the conditions the losses allow cover
+        every observation in the book: the blanket share is measured against the
+        observations, not the book, so both candidates are refused for covering
+        it and for the empty holdout.
         """
 
         pairs = [
@@ -299,11 +331,12 @@ class InductionTests(unittest.TestCase):
         self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(result.considered), 6 * MIN_EVIDENCE)
-        self.assertEqual(result.family, 1)
-        self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(result.family, 2)
+        self.assertEqual(result.candidates_tried, 2)
         self.assertEqual(result.screened[0].handle, "R-liquidity_usd-ge-20000")
         self.assertEqual(result.proposed, ())
-        self.assertEqual(result.screened[0].rejected, ("no_holdout",))
+        self.assertEqual(result.screened[0].rejected, ("blanket:8/8", "no_holdout"))
+        self.assertEqual(result.screened[1].rejected, ("blanket:8/8", "no_holdout"))
         self.assertEqual(result.screened[0].stats.fired, MIN_EVIDENCE)
 
     def test_skipped_runner_misses_do_not_carry_the_gate(self) -> None:
@@ -324,7 +357,7 @@ class InductionTests(unittest.TestCase):
         self._record(store, pairs)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
         self.assertEqual(len(result.considered), 10 * MIN_EVIDENCE)
-        self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(result.candidates_tried, 2)
         self.assertEqual(
             result.screened[0].stats.fired,
             len([case for case in result.considered if case.id.startswith("under_")]),

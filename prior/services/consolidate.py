@@ -19,6 +19,7 @@ from prior.services.gate_stats import (
     FDR_Q,
     MIN_EVIDENCE,
     SKIPPED,
+    TAKEN,
     Gate,
     Screen,
     benjamini_hochberg_q,
@@ -37,7 +38,22 @@ __all__ = (
 
 _PRICE_ORDINARY = (0.01, 0.5, 1.0, 100.0)
 _FACT_ORDINARY = (0, 1, 10, 40, 70, 100)
+_UNDER = "under"
+_OVER = "over"
 Draft = Callable[[dict[str, Any], tuple[Case, ...]], str]
+
+
+@dataclass(frozen=True)
+class _Hypothesis:
+    """One condition the derivation built, and the side of the book it claims.
+
+    `under` claims a skip: the cases it fires lost money. `over` claims a take:
+    the cases it fires made money and the playbook says the position is worth
+    preferring when the condition holds.
+    """
+
+    condition: dict[str, Any]
+    side: str
 
 
 @dataclass(frozen=True)
@@ -98,29 +114,40 @@ def consolidate(
     proposed: list[RuleVersion] = []
     gate = Gate(considered, now=clock, min_evidence=min_evidence)
     under = tuple(case for case in gate.train if _lost_money(case))
+    over = tuple(case for case in gate.train if _made_money(case))
     family = 0
-    if len(under) >= min_evidence:
-        for condition in _conditions(under, considered):
-            if not promotable(condition, clock):
-                continue
-            evidence = tuple(
-                case for case in under if matches(condition, case.snapshot.facts, case.decided_at)
-            )
-            family += 1
-            gate.consider(
-                condition,
-                text=writer(condition, evidence),
-                evidence=evidence,
-                handle=_handle(condition),
-                statistic=SKIPPED,
-            )
+    for hypothesis in _conditions(
+        under if len(under) >= min_evidence else (),
+        over if len(over) >= min_evidence else (),
+        considered,
+        min_evidence=min_evidence,
+    ):
+        if not promotable(hypothesis.condition, clock):
+            continue
+        side = under if hypothesis.side == _UNDER else over
+        evidence = tuple(
+            case
+            for case in side
+            if matches(hypothesis.condition, case.snapshot.facts, case.decided_at)
+        )
+        statistic = SKIPPED if hypothesis.side == _UNDER else TAKEN
+        family += 1
+        gate.consider(
+            hypothesis.condition,
+            text=writer(hypothesis.condition, evidence)
+            if draft is not None
+            else _draft(hypothesis.condition, evidence, statistic),
+            evidence=evidence,
+            handle=_handle(hypothesis.condition, playbook=statistic == TAKEN),
+            statistic=statistic,
+        )
     for rule in store.rule_versions(clock):
         if rule.agent_id != agent_id or rule.status != "current" or rule.effect.type != "skip":
             continue
-        loosened = _too_cautious(rule, considered, clock)
+        loosened = _too_cautious(rule, gate.train, clock)
         if loosened is None or not promotable(loosened, clock):
             continue
-        fired_set = tuple(case for case in fired_by(rule, considered) if case.action == "skip")
+        fired_set = tuple(case for case in fired_by(rule, gate.train) if case.action == "skip")
         evidence = tuple(case for case in fired_set if _would_have_won(case))
         if not evidence:
             continue
@@ -147,13 +174,15 @@ def consolidate(
 
 def _write(store: CaseStore, screen: Screen, clock: datetime, agent_id: str) -> RuleVersion:
     evidence = tuple(case.id for case in screen.evidence)
+    takes = screen.statistic == TAKEN
     version = RuleVersion(
         id=f"rv_{screen.handle}_{clock.strftime('%Y%m%dT%H%M%S%f')}",
-        rule_id=f"rule_{screen.handle}",
+        rule_id=f"playbook_{screen.handle}" if takes else f"rule_{screen.handle}",
         handle=screen.handle,
         agent_id=agent_id,
+        kind="playbook" if takes else "rule",
         condition=screen.condition,
-        effect=RuleEffect(type="skip"),
+        effect=RuleEffect(type="prefer") if takes else RuleEffect(type="skip"),
         text=screen.text,
         evidence=evidence,
         valid_from=clock,
@@ -166,51 +195,138 @@ def _write(store: CaseStore, screen: Screen, clock: datetime, agent_id: str) -> 
     return version
 
 
-def _conditions(under: tuple[Case, ...], considered: tuple[Case, ...]) -> tuple[dict[str, Any], ...]:
-    """Every condition the derivation evaluates, one per fact the losses share.
+def _conditions(
+    under: tuple[Case, ...],
+    over: tuple[Case, ...],
+    considered: tuple[Case, ...],
+    *,
+    min_evidence: int = MIN_EVIDENCE,
+) -> tuple[_Hypothesis, ...]:
+    """Every condition the derivation evaluates, from both sides of the book.
 
-    A candidate is the fact and the tightest threshold that still covers every
-    losing case, which is the condition this module has always built: the
-    threshold is not a free parameter, so the only choice the search makes is
-    which fact to cite, and each fact's candidate is registered whether or not
-    it screens. That is what puts the search inside the correction's family.
+    The loser threshold is the condition this module has always built: one per
+    numeric fact every losing case answers, at the tightest value that still
+    covers them all. That covers the losses, which is why it also fires the
+    whole book whenever the losses are the book.
 
-    A condition every settled case already answers is no hypothesis about this
-    book, so it is not registered: a blanket skip is the one rule the module
-    refuses to propose. Two facts that answer the same cases are one hypothesis
-    about this book, so only the first of them is registered. Both counts are
-    match counts over the settled cases, never outcomes.
+    A second condition per fact comes from the other side. A take-side playbook
+    needs a band of the book the winners own, so the derivation cuts the fact at
+    the midpoint between adjacent values the tuning book holds and keeps the cut
+    whose fired cases are most the winners'. Every threshold is read off case
+    facts; none is hand-seeded. When no cut fires a majority of winners - the
+    usual shape of a fact the winners do not separate on - the second condition
+    is the narrowest cut the losers do own instead, which is what rescues a fact
+    whose whole-book skip the blanket guard would refuse.
+
+    A boundary is priced only if it would clear the evidence floor on its own
+    side, so the family counts hypotheses that could become a proposal rather
+    than every cut a threshold grid offers. Two conditions that fire the same
+    cases are one hypothesis: only the first is registered. Every count here is
+    a match count, over the tuning window for the side a candidate claims and
+    over every considered case for the share the blanket guard measures.
     """
 
-    if not under:
+    tuning = under + over
+    if not tuning:
         return ()
-    shared = set(under[0].snapshot.facts)
-    for case in under[1:]:
-        shared &= set(case.snapshot.facts)
-    conditions: list[dict[str, Any]] = []
+    sides = {case.id: True for case in under} | {case.id: False for case in over}
+    hypotheses: list[_Hypothesis] = []
     fired_sets: set[frozenset[str]] = set()
-    blanket = len(considered)
-    for fact in sorted(shared):
-        numbers = [_number(case.snapshot.facts.get(fact)) for case in under]
-        if any(number is None for number in numbers):
-            continue
-        condition = {"all": [{"fact": fact, "op": ">=", "value": min(numbers)}]}
-        if not all(matches(condition, case.snapshot.facts, case.decided_at) for case in under):
-            continue
+
+    def register(condition: dict[str, Any], side: str) -> None:
         fired = frozenset(
             case.id
             for case in considered
             if matches(condition, case.snapshot.facts, case.decided_at)
         )
-        if len(fired) >= blanket or fired in fired_sets:
-            continue
+        if not fired or fired in fired_sets:
+            return
         fired_sets.add(fired)
-        conditions.append(condition)
-    return tuple(conditions)
+        hypotheses.append(_Hypothesis(condition=condition, side=side))
+
+    for fact in _numeric_facts(tuning):
+        levels: dict[float, tuple[int, int]] = {}
+        for case in tuning:
+            value = _number(case.snapshot.facts.get(fact))
+            if value is None:
+                continue
+            losers, winners = levels.get(value, (0, 0))
+            levels[value] = (losers + 1, winners) if sides.get(case.id) else (losers, winners + 1)
+        ordered = sorted(levels)
+        losing = [value for value in ordered if levels[value][0]]
+        if losing:
+            register({"all": [{"fact": fact, "op": ">=", "value": min(losing)}]}, _UNDER)
+        cut = _best_cut(levels, ordered, side=_OVER, min_evidence=min_evidence)
+        if cut is not None:
+            register({"all": [{"fact": fact, "op": cut[1], "value": cut[0]}]}, _OVER)
+            continue
+        cut = _best_cut(levels, ordered, side=_UNDER, min_evidence=min_evidence)
+        if cut is not None:
+            register({"all": [{"fact": fact, "op": cut[1], "value": cut[0]}]}, _UNDER)
+    return tuple(hypotheses)
 
 
-def _handle(condition: dict[str, Any]) -> str:
-    """A rule handle naming the condition, so a run's id says what it searched."""
+def _best_cut(
+    levels: dict[float, tuple[int, int]],
+    ordered: list[float],
+    *,
+    side: str,
+    min_evidence: int,
+) -> tuple[float, str] | None:
+    """The adjacent-value midpoint whose fired cases most belong to `side`.
+
+    A `>=` cut at the midpoint of two adjacent values fires every case above the
+    lower one, and a `<=` cut fires every case at or below it, so both cut
+    shapes are scored: whichever leaves the highest share of one side fires
+    most. The winner must fire at least `min_evidence` cases of its own side and
+    a strict majority of the fired cases, or the fact does not separate and the
+    cut is no hypothesis. Ties go to the higher count and then to the lower
+    threshold, so the choice is the same on every tick.
+    """
+
+    if len(ordered) < 2:
+        return None
+    index = 0 if side == _UNDER else 1
+    best: tuple[tuple[int, int, float], float, str] | None = None
+    for position in range(len(ordered) - 1):
+        threshold = (ordered[position] + ordered[position + 1]) / 2.0
+        for op, fired in ((">=", ordered[position + 1 :]), ("<=", ordered[: position + 1])):
+            counts = [sum(levels[value][index] for value in fired) for index in (0, 1)]
+            dominant, other = counts[0], counts[1]
+            if side == _OVER:
+                dominant, other = other, dominant
+            if dominant < min_evidence or dominant <= other:
+                continue
+            score = (dominant - other, dominant, -threshold)
+            if best is None or score > best[0]:
+                best = (score, threshold, op)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def _numeric_facts(book: tuple[Case, ...]) -> tuple[str, ...]:
+    """The facts every case in the tuning book answers with a number."""
+
+    names = set(book[0].snapshot.facts)
+    for case in book[1:]:
+        names &= set(case.snapshot.facts)
+    return tuple(
+        sorted(
+            name
+            for name in names
+            if all(_number(case.snapshot.facts.get(name)) is not None for case in book)
+        )
+    )
+
+
+def _handle(condition: dict[str, Any], *, playbook: bool = False) -> str:
+    """A rule handle naming the condition, so a run's id says what it searched.
+
+    A skip rule carries an `R-` prefix and a take-side playbook a `P-`, so a
+    report can tell which side of the book a proposal came from by its handle
+    alone.
+    """
 
     leaf = _leaf(condition) or {}
     fact = str(leaf.get("fact"))
@@ -218,7 +334,7 @@ def _handle(condition: dict[str, Any]) -> str:
     value = leaf.get("value")
     shown = f"{value:.6g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
     slug = "".join(character if character.isalnum() or character in "._-" else "_" for character in f"{fact}-{op}-{shown}")
-    return f"R-{slug}"
+    return f"{'P' if playbook else 'R'}-{slug}"
 
 
 def _would_have_won(case: Case) -> bool:
@@ -309,10 +425,11 @@ def _leaf(condition: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _draft(condition: dict[str, Any], cases: tuple[Case, ...]) -> str:
+def _draft(condition: dict[str, Any], cases: tuple[Case, ...], statistic: str = SKIPPED) -> str:
     leaf = _leaf(condition) or {}
+    claim = "playbook" if statistic == TAKEN else "skip"
     return (
-        f"Proposed skip when {leaf.get('fact')} {leaf.get('op')} {leaf.get('value')}. "
+        f"Proposed {claim} when {leaf.get('fact')} {leaf.get('op')} {leaf.get('value')}. "
         f"Evidence: {len(cases)} settled cases. Not promoted."
     )
 
@@ -350,6 +467,24 @@ def _lost_money(case: Case) -> bool:
         return False
     realized = attribution.decision_return_pct
     return realized is not None and realized < 0
+
+
+def _made_money(case: Case) -> bool:
+    """True when the decision a settled case recorded made money.
+
+    The mirror of `_lost_money`, on the same number, so the take side of the
+    book is the cases a skip hypothesis would have to explain away. It reads the
+    realized return and never the excess, because a favourite bet is priced at
+    the benchmark and carries no excess either way.
+    """
+
+    if case.action == "skip":
+        return False
+    attribution = getattr(case.outcome, "attribution", None)
+    if attribution is None:
+        return False
+    realized = attribution.decision_return_pct
+    return realized is not None and realized > 0
 
 
 def _number(value: Any) -> float | None:

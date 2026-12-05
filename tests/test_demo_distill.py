@@ -169,10 +169,12 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("Data by Coingecko API", text)
 
     def test_the_screen_names_the_gate_that_made_the_proposal_and_its_p_and_q(self) -> None:
-        """A book of thirty-seven losses and eleven winners: one candidate priced.
+        """A book of thirty-seven losses and eleven winners: three candidates priced.
 
         The split holds out eleven situations, eleven effective, and the run
-        reports the family it paid for beside the condition it kept.
+        reports the family it paid for beside the condition it kept. The ladder
+        facts every case in the book answers are refused as blankets and the
+        holders condition is the one the screen reports as taken.
         """
 
         store = _store(self)
@@ -181,32 +183,37 @@ class ScreenTests(unittest.TestCase):
         in_sample, held_out, holdout_effective = _split_book(book)
         self.assertEqual((len(in_sample), len(held_out), holdout_effective), (30, 11, 11))
         result = distill(store.path, now=CUTOFF, agent_id=AGENT)
-        self.assertEqual(result.family, 1)
-        self.assertEqual(result.candidates_tried, 1)
-        (gate,) = result.gates
-        self.assertEqual(gate.handle, "R-top10_holders_pct-ge-70")
+        self.assertEqual(result.family, 3)
+        self.assertEqual(result.candidates_tried, 3)
+        gates = {gate.handle: gate for gate in result.gates}
+        gate = gates["R-top10_holders_pct-ge-70"]
         self.assertIsNotNone(gate.p_value)
         self.assertIsNotNone(gate.q_value)
         self.assertTrue(gate.accepted)
         self.assertEqual(gate.rejected, ())
         self.assertEqual(tuple(case.id for case in gate.evidence), in_sample)
+        for refused in (gates["R-liquidity_usd-ge-20000"], gates["R-sol_price_usd-ge-150"]):
+            self.assertFalse(refused.accepted)
+            self.assertEqual(refused.rejected[0], f"blanket:{refused.stats.fired}/{len(book)}")
         text = render(result)
-        self.assertIn("family\t1", text)
+        self.assertIn("family\t3", text)
         self.assertIn(f"gate\tR-top10_holders_pct-ge-70\tp\t{gate.p_value:.6g}\tq\t{gate.q_value:.6g}", text)
         self.assertIn("accepted\ttrue\trejected\tnone", text)
         self.assertEqual(as_dict(result)["family"], result.family)
         self.assertEqual(
-            as_dict(result)["gates"],
-            [
-                {
-                    "handle": "R-top10_holders_pct-ge-70",
-                    "p_value": gate.p_value,
-                    "q_value": gate.q_value,
-                    "accepted": True,
-                    "rejected": [],
-                    "evidence": list(in_sample),
-                }
-            ],
+            [row["handle"] for row in as_dict(result)["gates"]],
+            ["R-liquidity_usd-ge-20000", "R-sol_price_usd-ge-150", "R-top10_holders_pct-ge-70"],
+        )
+        self.assertEqual(
+            as_dict(result)["gates"][-1],
+            {
+                "handle": "R-top10_holders_pct-ge-70",
+                "p_value": gate.p_value,
+                "q_value": gate.q_value,
+                "accepted": True,
+                "rejected": [],
+                "evidence": list(in_sample),
+            },
         )
 
     def test_an_agent_with_no_settled_case_screens_nothing(self) -> None:

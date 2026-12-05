@@ -217,6 +217,35 @@ class SettledBlameTests(unittest.TestCase):
         carried = settled.model_copy(update={"outcome": self.store.latest_outcome(settled.id)})
         self.assertAlmostEqual(attribution.counterfactual_pct, skipped_excess(carried))
 
+    def _quiet_skips(self, count: int, *, start: int = 2) -> None:
+        """Skips no rule refused, so the loosening is judged on a book it fired a share of."""
+
+        for index in range(count):
+            case_id = f"case_quiet_{index}"
+            when = WHEN + timedelta(days=start + index)
+            self.store.record_case(
+                _skip(case_id, when, facts={"price_usd": 1.0, "sol_price_usd": 100.0, "top10_holders_pct": 20.0})
+            )
+            self.store.record_outcome(
+                Outcome(
+                    case_id=case_id,
+                    version=1,
+                    settled_at=when + timedelta(hours=2),
+                    settled_by="manual",
+                    label="flat",
+                    known_at=when + timedelta(hours=2),
+                    attribution=Attribution(
+                        benchmark="SOL",
+                        benchmark_return_pct=0.0,
+                        excess_return_pct=0.0,
+                        decision_return_pct=0.0,
+                        decision_quality=0.0,
+                    ),
+                    synthetic=True,
+                    inputs=(case_id,),
+                )
+            )
+
     def test_a_rule_whose_refusals_would_have_won_loosens_on_that_counterfactual(self) -> None:
         evidence = _evidence(self.store, "case_ev_1")
         version = rule("rv_holders", WHEN, evidence=evidence, handle="R-holders")
@@ -227,6 +256,7 @@ class SettledBlameTests(unittest.TestCase):
             )
             for index in range(5)
         ]
+        self._quiet_skips(20)
         result = consolidate(self.store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         loosened = [item for item in result.proposed if item.handle == "R-holders-loose"]
         self.assertEqual(len(loosened), 1)

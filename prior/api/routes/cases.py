@@ -29,7 +29,7 @@ from prior.api.routes.common import (
     step,
     wants_stream,
 )
-from prior.api.routes.trace import traced_recall
+from prior.services.decisions import record_decision
 
 
 SORTS: dict[str, tuple[str, bool]] = {
@@ -259,13 +259,11 @@ def record_case(ctx: Context) -> JSONResponse:
             synthetic=bool(body["synthetic"]),
             size=Size.model_validate(body["size"]) if isinstance(body.get("size"), dict) else None,
         )
-        recalled, trace = traced_recall(ctx.store, case)
-        stored = ctx.store.record_case(recalled)
+        stored = record_decision(ctx.store, case)
     except PriorError:
         raise
     except (KeyError, ValueError, TypeError) as exc:
         raise PriorError("invalid_request", str(exc)) from exc
-    ctx.store.record_recall_trace(trace["trace_id"], stored.id, stored.known_at, trace)
     audit_case(ctx.store, stored.id)
     return JSONResponse(case_out(stored), status_code=201)
 

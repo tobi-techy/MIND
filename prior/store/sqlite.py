@@ -516,7 +516,13 @@ class Store:
             return as_utc(datetime.fromisoformat(row["known_at"]))
         return None
 
-    def record_case(self, case: Case, *, horizons: Sequence[str] | None = None) -> Case:
+    def record_case(
+        self,
+        case: Case,
+        *,
+        horizons: Sequence[str] | None = None,
+        trace: dict[str, Any] | None = None,
+    ) -> Case:
         if case.snapshot.seen_at > case.decided_at:
             raise PriorError(
                 "time_order_violation",
@@ -550,6 +556,8 @@ class Store:
                 "check-backs are scheduled by the store, not handed in",
                 field="check_backs",
             )
+        if trace is None:
+            trace = self._decision_trace(case)
         stored = case.model_copy(update={"outcome": None, "check_backs": (), "warnings": ()})
         execution = case.execution
         scheduled = tuple(schedule_checkbacks(stored, horizons))
@@ -587,6 +595,8 @@ class Store:
         except Exception:
             self._conn.rollback()
             raise
+        if trace is not None:
+            self.record_recall_trace(trace["trace_id"], stored.id, stored.known_at, trace)
         return self._decorate_case(
             stored,
             stored.recorded_at,
@@ -597,6 +607,28 @@ class Store:
             readings={},
             warnings={stored.id: list(warnings)},
         )
+
+    def _decision_trace(self, case: Case) -> dict[str, Any] | None:
+        """The timeline for a decision that arrived with a recall but no trace of its own.
+
+        Every path that decides records its case here, and more than one of them runs
+        outside the API route that used to be the only writer of a trace. A case that
+        names a recall is a decision that went through retrieval, so the trace is taken
+        here — at the cutoff the case names, over the store as it stands — rather than
+        left for a caller to remember. The trace id is the one the case already names, so
+        the case and its timeline agree; a caller that captured its own timeline passes
+        it in and nothing is measured twice.
+        """
+        recalled = case.recalled
+        trace_id = getattr(recalled, "trace_id", None) if recalled is not None else None
+        if not isinstance(trace_id, str) or not trace_id:
+            return None
+        if self._conn.execute("SELECT 1 FROM recall_traces WHERE trace_id = ?", (trace_id,)).fetchone():
+            return None
+        from prior.services.decisions import traced_recall
+
+        _, trace = traced_recall(self, case.model_copy(update={"recalled": None}))
+        return {**trace, "trace_id": trace_id}
 
     def record_outcome(self, outcome: Outcome) -> Outcome:
         case = self._require_case(outcome.case_id)

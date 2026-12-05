@@ -244,6 +244,16 @@ class AttemptTest(unittest.TestCase):
         self.assertIsNone(made.loosening)
         self.assertIn("accepted no rule", made.missing[0])
 
+    def test_the_gates_own_reasons_for_the_candidates_are_carried(self):
+        class BlanketGate:
+            def __call__(self, store, *, now, agent_id):
+                screen = SimpleNamespace(handle="R-history_points_7d-ge-131", rejected=("blanket:412/414",))
+                return SimpleNamespace(proposed=(), screened=(screen,))
+
+        made = loosening.attempt((), adopt_at=utc(2026, 11, 23), agent_id="ag_x", gate=BlanketGate())
+        self.assertIn("1 candidates screened", made.missing[0])
+        self.assertIn("R-history_points_7d-ge-131 rejected: blanket:412/414", made.missing[0])
+
 
 class PinTest(unittest.TestCase):
     def test_a_bare_date_is_utc_midnight(self):

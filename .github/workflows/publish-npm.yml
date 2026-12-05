@@ -17,6 +17,8 @@ jobs:
       run:
         working-directory: sdk
     steps:
+      - uses: actions/checkout@v7
+
       - name: Refuse to publish without a token
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -25,8 +27,6 @@ jobs:
             echo "::error title=NPM_TOKEN is missing::Tag ${GITHUB_REF_NAME} was pushed but NPM_TOKEN is not set on this repository, so nothing was published. The owner is Tobi. Add an automation token with write access to prior-sdk from https://www.npmjs.com/settings/tokens as the repository secret NPM_TOKEN."
             exit 1
           fi
-
-      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:

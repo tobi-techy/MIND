@@ -68,7 +68,7 @@ def recall(
     similar_cases = similar.summaries(neighbours)
     hint, multiplier = decide(
         snapshot.facts,
-        rules=tuple(version for version in scoped if version.kind == "rule"),
+        rules=scoped,
         neighbours=neighbours,
         cutoff=cutoff,
     )

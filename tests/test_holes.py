@@ -26,7 +26,8 @@ class HoleTests(unittest.TestCase):
 
         Every fact the eight losses share is a fact every case in the book
         answers, so each condition on offer would skip all eight: the run
-        registers none of them and has nothing to price or promote.
+        registers them to price them, the blanket guard refuses the only one
+        the book can price, and nothing is promoted.
         """
 
         store = self._store()
@@ -36,9 +37,11 @@ class HoleTests(unittest.TestCase):
             store.record_outcome(_loss(item.id, WHEN + timedelta(days=index, hours=25)))
         result = consolidate(store, now=WHEN + timedelta(days=40), agent_id=AGENT, draft=lambda condition, cases: "injected")
         self.assertEqual(result.proposed, ())
-        self.assertEqual(result.family, 0)
-        self.assertEqual(result.candidates_tried, 0)
-        self.assertEqual(result.screened, ())
+        self.assertEqual(result.family, 1)
+        self.assertEqual(result.candidates_tried, 1)
+        (screen,) = result.screened
+        self.assertEqual(screen.handle, "R-price_usd-ge-1")
+        self.assertEqual(screen.rejected, ("blanket:8/8", "no_holdout"))
         self.assertTrue(promotable({"all": [{"fact": "top10_holders_pct", "op": ">=", "value": 70}]}, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "price_usd", "op": ">", "value": 0}]}, WHEN))
         self.assertFalse(promotable({"all": [{"fact": "no_price_usd", "op": ">=", "value": 0}]}, WHEN))

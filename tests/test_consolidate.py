@@ -25,6 +25,7 @@ from prior.services.consolidate import (
     consolidate,
     promotable,
 )
+from prior.services.gate_stats import split
 from prior.store.sqlite import Store
 from tests.prior_factory import AGENT, case, utc
 
@@ -150,7 +151,7 @@ def _priced_book(with_holders: bool = True) -> list[tuple[Case, Outcome | None]]
 
     def facts(index: int, holders: int, liquidity: int) -> dict:
         shared = {FACT: holders} if with_holders else {}
-        return {**shared, "liquidity_usd": liquidity, "price_usd": 1}
+        return {**shared, "liquidity_usd": liquidity}
 
     losses = [
         (
@@ -263,9 +264,10 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         """A book one setup repeated offers no hypothesis, so nothing is priced.
 
         Eight losses on identical facts share only facts every case in the book
-        answers, so every condition they allow would skip the whole book: the
-        module refuses to register one, the family it prices is empty, and the
-        run still stamps the reading it took with its own clock.
+        answers, so every condition they allow would skip the whole book: the one
+        condition the derivation can form is registered and priced, the blanket
+        guard refuses it, and the run still stamps the reading it took with its
+        own clock.
         """
 
         store = self._store()
@@ -273,9 +275,10 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(result.known_at, LATER)
         self.assertEqual(result.proposed, ())
-        self.assertEqual(result.family, 0)
-        self.assertEqual(result.candidates_tried, 0)
-        self.assertEqual(result.screened, ())
+        self.assertEqual(result.family, 1)
+        self.assertEqual(result.candidates_tried, 1)
+        self.assertEqual(len(result.screened), 1)
+        self.assertEqual(result.screened[0].rejected[0], f"blanket:{MIN_EVIDENCE}/{MIN_EVIDENCE}")
         self.assertEqual(store.rule_versions(LATER), ())
 
     def test_only_settled_cases_known_by_the_run_are_considered(self) -> None:
@@ -370,15 +373,30 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         with_skips = consolidate(skipped_book, now=run_at, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
 
         self.assertEqual(len(with_skips.considered), len(losses) + len(winners) + len(skipped))
-        self.assertEqual(without_skips.candidates_tried, 1)
+        self.assertEqual(without_skips.candidates_tried, 3)
+        self.assertEqual(
+            [screen.handle for screen in without_skips.screened],
+            ["R-price_usd-ge-1", "R-top10_holders_pct-ge-70", "P-top10_holders_pct-le-45"],
+        )
         self.assertEqual(without_skips.proposed, ())
         self.assertEqual(with_skips.proposed, ())
         self.assertEqual(
-            [(screen.rejected, screen.stats, screen.holdout, screen.p_value) for screen in with_skips.screened],
-            [(screen.rejected, screen.stats, screen.holdout, screen.p_value) for screen in without_skips.screened],
+            [
+                (screen.rejected, screen.stats, screen.holdout, screen.p_value)
+                for screen in with_skips.screened
+                if screen.handle == "R-top10_holders_pct-ge-70"
+            ],
+            [
+                (screen.rejected, screen.stats, screen.holdout, screen.p_value)
+                for screen in without_skips.screened
+                if screen.handle == "R-top10_holders_pct-ge-70"
+            ],
         )
-        self.assertIn("no_holdout", with_skips.screened[0].rejected)
-        self.assertEqual(len(with_skips.screened[0].evidence), MIN_EVIDENCE)
+        rule_screen = {screen.handle: screen for screen in with_skips.screened}["R-top10_holders_pct-ge-70"]
+        self.assertEqual(rule_screen.rejected, ("no_holdout",))
+        self.assertEqual(len(rule_screen.evidence), MIN_EVIDENCE)
+        blanket = {screen.handle: screen for screen in without_skips.screened}["R-price_usd-ge-1"]
+        self.assertEqual(blanket.rejected[0], f"blanket:{len(without_skips.considered)}/{len(without_skips.considered)}")
 
     def test_nothing_is_promoted_and_the_current_rule_stays_current(self) -> None:
         store = self._store()
@@ -386,7 +404,7 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         _record(store, _spread_losses(MIN_EVIDENCE) + _wins_below(MIN_EVIDENCE, start=MIN_EVIDENCE))
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         self.assertEqual(result.proposed, ())
-        self.assertEqual(result.screened[0].rejected, ("no_holdout",))
+        self.assertEqual(result.screened[0].rejected, (f"blanket:{MIN_EVIDENCE * 2}/{MIN_EVIDENCE * 2}", "no_holdout"))
         stored = {version.id: version for version in store.rule_versions(LATER)}
         self.assertEqual(set(stored), {current.id})
         self.assertEqual(stored[current.id].status, "current")
@@ -401,10 +419,11 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
             return DRAFT_TEXT
 
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=draft)
-        self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][0], result.screened[0].condition)
-        self.assertEqual(seen[0][1], tuple(item.id for item in result.screened[0].evidence))
-        self.assertTrue(set(seen[0][1]) <= {item.id for item in result.considered})
+        self.assertEqual(len(seen), len(result.screened))
+        for (condition, ids), screen in zip(seen, result.screened):
+            self.assertEqual(condition, screen.condition)
+            self.assertEqual(ids, tuple(item.id for item in screen.evidence))
+            self.assertTrue(set(ids) <= {item.id for item in result.considered})
         self.assertEqual(result.proposed, ())
 
     def test_the_supplied_cases_are_not_mutated(self) -> None:
@@ -415,7 +434,80 @@ class ProposalTests(_StoreMixin, unittest.TestCase):
         self.assertEqual(store.cases(LATER), before)
 
 
+class TakeSideTests(_StoreMixin, unittest.TestCase):
+    """The winners half of the book is a hypothesis too, and a playbook is how it writes."""
+
+    _LADDER = tuple((1 + index % 9) * 10 ** (3 + index // 9) for index in range(24))
+
+    def _book(self, store: Store) -> None:
+        """Twenty-four losers above the holders level and twenty-four winners below it.
+
+        Each case answers its own rung of the liquidity ladder, so the winners are
+        their own situations and the holders fact is the one that separates them.
+        """
+
+        for index, liquidity in enumerate(self._LADDER):
+            _record(
+                store,
+                [
+                    (
+                        _case(f"case_loss_{index}", index, facts={FACT: 70, "liquidity_usd": liquidity, "price_usd": 1}),
+                        _outcome(f"case_loss_{index}", index),
+                    ),
+                    (
+                        _case(f"case_win_{index}", index, facts={FACT: 20, "liquidity_usd": liquidity, "price_usd": 1}),
+                        _outcome(f"case_win_{index}", index, label="win", excess=5.0),
+                    ),
+                ],
+            )
+
+    def test_the_winners_of_a_book_write_a_playbook_that_prefers_the_take(self) -> None:
+        store = self._store()
+        self._book(store)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        self.assertEqual(
+            [(item.handle, item.kind, item.effect.type) for item in result.proposed],
+            [
+                ("R-top10_holders_pct-ge-70", "rule", "skip"),
+                ("P-top10_holders_pct-le-45", "playbook", "prefer"),
+            ],
+        )
+        playbook = result.proposed[1]
+        self.assertEqual(playbook.rule_id, "playbook_P-top10_holders_pct-le-45")
+        self.assertEqual(playbook.status, "proposed")
+        self.assertEqual(playbook.condition, {"all": [{"fact": FACT, "op": "<=", "value": 45.0}]})
+        self.assertTrue(all(case_id.startswith("case_win_") for case_id in playbook.evidence))
+        self.assertEqual(len(playbook.evidence), 18)
+
+    def test_the_playbook_is_screened_on_the_take_and_not_on_the_skip(self) -> None:
+        store = self._store()
+        self._book(store)
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        screen = next(item for item in result.screened if item.handle == "P-top10_holders_pct-le-45")
+        self.assertEqual(screen.statistic, "taken")
+        self.assertEqual(screen.rejected, ())
+        self.assertAlmostEqual(screen.stats.mean_edge, 5.0)
+        self.assertEqual(screen.stats.fired, 24)
+        self.assertEqual(result.family, 4)
+        self.assertEqual(result.candidates_tried, 4)
+
+
 class TooCautiousTests(_StoreMixin, unittest.TestCase):
+    def _quiet_skips(self, store: Store, count: int, *, start: int = 14) -> None:
+        """Skips the rule never refused, so the loosening is judged on a book it fired a share of."""
+
+        for index in range(count):
+            case_id = f"case_quiet_{index}"
+            _record(
+                store,
+                [
+                    (
+                        _case(case_id, start + index, action="skip", facts={FACT: 20, "price_usd": 1}),
+                        _outcome(case_id, start + index, label="flat", excess=0.0, decision=0.0),
+                    )
+                ],
+            )
+
     def _recalled_skip(
         self,
         store: Store,
@@ -449,6 +541,7 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
     def test_a_rule_that_missed_more_runners_than_it_saved_is_loosened(self) -> None:
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._quiet_skips(store, 20)
         self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
         loosened = [item for item in result.proposed if item.handle == "R-tight-loose"]
@@ -460,9 +553,60 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
         self.assertEqual(loosened[0].evidence, tuple(f"case_runner_missed_{index}" for index in range(5)))
         self.assertEqual(result.candidates_tried, 1)
 
+    def test_a_refusal_the_holdout_holds_never_moves_the_loosening(self) -> None:
+        """The widening is read off the tuning window, so a held-out refusal widens nothing.
+
+        Each case answers its own rung of the ladder, so a quarter of the skips land
+        in the holdout and the split has a side to hold them on.
+        """
+
+        store = self._store()
+        rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        for index in range(80):
+            refused = index < 40
+            case_id = f"case_runner_missed_{index}" if refused else f"case_quiet_{index}"
+            day = index % 30
+            _record(
+                store,
+                [
+                    (
+                        _case(
+                            case_id,
+                            day,
+                            action="skip",
+                            facts={
+                                FACT: 70 if refused else 20,
+                                "liquidity_usd": (1 + index % 9) * 10 ** (3 + index // 9),
+                                "price_usd": 1,
+                            },
+                            recalled=_recalled(rule.id, WHEN + timedelta(days=day)) if refused else None,
+                        ),
+                        _outcome(
+                            case_id,
+                            day,
+                            label="runner_missed" if refused else "flat",
+                            excess=-5.0 if refused else 0.0,
+                        ),
+                    )
+                ],
+            )
+        result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
+        (loosened,) = [item for item in result.proposed if item.handle == "R-tight-loose"]
+        train, holdout = split(result.considered)
+        tuning = {item.id for item in train}
+        self.assertLessEqual(set(loosened.evidence), tuning)
+        held = tuple(item.id for item in holdout if item.id.startswith("case_runner_missed_"))
+        self.assertNotEqual(held, ())
+        for case_id in held:
+            self.assertNotIn(case_id, loosened.evidence)
+        self.assertEqual(loosened.condition["all"][0]["value"], 50.0)
+        screen = next(item for item in result.screened if item.handle == "R-tight-loose")
+        self.assertEqual(screen.stats.fired, len([item for item in train if item.recalled is not None]))
+
     def test_a_skip_the_token_rose_through_does_not_count_as_a_save(self) -> None:
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._quiet_skips(store, 20)
         self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
         self._recalled_skip(store, rule.id, 5, label="flat", start=20, excess=-0.9)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
@@ -474,6 +618,7 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
     def test_a_dump_avoided_case_with_no_excess_is_neither_saved_nor_missed(self) -> None:
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._quiet_skips(store, 20)
         self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=-5.0)
         self._recalled_skip(store, rule.id, 5, label="dump_avoided", start=20, excess=None)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
@@ -485,6 +630,7 @@ class TooCautiousTests(_StoreMixin, unittest.TestCase):
     def test_a_skip_with_no_excess_is_counted_neither_way(self) -> None:
         store = self._store()
         rule = _skip_rule(store, "rv_tight", "R-tight", 40)
+        self._quiet_skips(store, 20)
         self._recalled_skip(store, rule.id, 5, label="runner_missed", excess=None, name="unsettled")
         self._recalled_skip(store, rule.id, 3, label="flat", start=20, excess=-1.0)
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
@@ -523,16 +669,18 @@ class BlanketRefusalTests(_StoreMixin, unittest.TestCase):
         """Every considered case loses, so every derived condition fires all of them.
 
         A blanket skip is the rule this module documents it will never propose, so
-        the search registers no candidate: nothing tried, no family to price, no
-        proposal. A later change that quietly re-registers the whole-book
-        condition fails here rather than writing the one rule it must not write.
+        the search prices the one condition the book allows only to have the
+        guard refuse it: no proposal, and the family it was priced in records the
+        refusal. A later change that lets the whole-book condition through fails
+        here rather than writing the one rule it must not write.
         """
 
         store = self._store()
         _record(store, _losses(MIN_EVIDENCE * 2))
         result = consolidate(store, now=LATER, agent_id=AGENT, draft=lambda condition, cases: DRAFT_TEXT)
-        self.assertEqual((len(result.proposed), result.candidates_tried, result.family), (0, 0, 0))
-        self.assertEqual(result.screened, ())
+        self.assertEqual((len(result.proposed), result.candidates_tried, result.family), (0, 1, 1))
+        self.assertEqual(len(result.screened), 1)
+        self.assertEqual(result.screened[0].rejected[0], f"blanket:{MIN_EVIDENCE * 2}/{MIN_EVIDENCE * 2}")
 
 
 class PromotableTests(unittest.TestCase):

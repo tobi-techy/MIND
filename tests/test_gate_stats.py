@@ -18,6 +18,7 @@ from prior.core.models import (
 )
 from prior.services.consolidate import MIN_EVIDENCE, consolidate
 from prior.services.gate_stats import (
+    BLANKET_FRACTION,
     FDR_Q,
     HOLDOUT_FRACTION,
     HOLDOUT_MIN_EFFECTIVE,
@@ -25,6 +26,7 @@ from prior.services.gate_stats import (
     REALIZED,
     SKIPPED,
     Gate,
+    Screen,
     benjamini_hochberg_q,
     split,
     stats,
@@ -176,9 +178,10 @@ class GateTest(unittest.TestCase):
     """Gaps three to five: the floor, the family correction, and the text."""
 
     def test_a_candidate_can_clear_the_holdout_and_the_floor(self) -> None:
-        cases, fired = _history(60, 0)
+        cases, fired = _history(60, 20)
         gate = Gate(cases, now=WHEN)
         self.assertGreaterEqual(len(gate.holdout), HOLDOUT_MIN_EFFECTIVE)
+        self.assertLessEqual(len(fired), BLANKET_FRACTION * len(cases))
         gate.consider(CONDITION, text=TEXT, evidence=tuple(fired), handle="R-wide", fired=fired)
         screen = gate.screened()[0]
         self.assertEqual(screen.rejected, ())
@@ -267,11 +270,11 @@ class GateTest(unittest.TestCase):
         self.assertEqual(family.accepted(), ())
 
     def test_a_loosening_is_judged_outside_the_discovery_family(self) -> None:
-        cases, _ = _history(4, 0)
+        cases, _ = _history(16, 4)
         gate = Gate(cases, now=WHEN)
         for handle, size in (("R-one", 4), ("R-two", 2), ("R-three", 1)):
             gate.consider(CONDITION, text=TEXT, evidence=tuple(cases[:size]), handle=handle, fired=cases[:size])
-        gate.consider(CONDITION, text=TEXT, evidence=tuple(cases), handle="R-loose", family=False)
+        gate.consider(CONDITION, text=TEXT, evidence=tuple(cases), handle="R-loose", fired=cases[:16], family=False)
         screens = gate.screened()
         self.assertEqual(screens[0].q_value, 0.1875)
         self.assertIsNone(screens[3].q_value)
@@ -311,6 +314,45 @@ class GateTest(unittest.TestCase):
         screen = gate.screened()[0]
         self.assertIn("text", screen.rejected)
         self.assertEqual(gate.accepted(), ())
+
+
+class BlanketTest(unittest.TestCase):
+    """A candidate that fires most of the book is not a hypothesis about it."""
+
+    def _book(self, fired_count: int) -> Screen:
+        cases = [_case(f"case_blanket_{index}", slot=index, excess=-5.0, known_day=index) for index in range(100)]
+        gate = Gate(cases, now=WHEN, resamples=200)
+        fired = tuple(cases[:fired_count])
+        gate.consider(CONDITION, text=TEXT, evidence=fired, handle="R-wide", fired=fired)
+        return gate.screened()[0]
+
+    def test_a_candidate_that_fires_four_fifths_of_the_book_still_passes(self) -> None:
+        screen = self._book(80)
+        self.assertEqual(screen.stats.fired, 80)
+        self.assertEqual(tuple(reason for reason in screen.rejected if reason.startswith("blanket:")), ())
+
+    def test_a_candidate_that_fires_just_past_four_fifths_is_refused_as_blanket(self) -> None:
+        screen = self._book(81)
+        self.assertEqual(screen.stats.fired, 81)
+        self.assertEqual(screen.rejected[0], "blanket:81/100")
+
+    def test_the_guard_is_a_share_of_the_book_and_not_a_count(self) -> None:
+        under = self._book(79)
+        self.assertEqual(tuple(reason for reason in under.rejected if reason.startswith("blanket:")), ())
+
+    def test_a_skipped_book_cannot_pad_the_share_a_candidate_covers(self) -> None:
+        cases = [
+            _case(f"case_skip_{index}", slot=index, excess=-5.0, known_day=index).model_copy(update={"action": "skip"})
+            if index % 2
+            else _case(f"case_take_{index}", slot=index, excess=-5.0, known_day=index)
+            for index in range(100)
+        ]
+        gate = Gate(cases, now=WHEN, resamples=200)
+        observations = tuple(item for item in cases if item.action != "skip")
+        gate.consider(CONDITION, text=TEXT, evidence=observations, handle="R-wide", fired=observations)
+        screen = gate.screened()[0]
+        self.assertEqual(screen.stats.fired, 50)
+        self.assertEqual(screen.rejected[0], "blanket:50/50")
 
 
 class SkipStatisticTest(unittest.TestCase):
@@ -574,7 +616,8 @@ class ConditionSelectionTest(unittest.TestCase):
 
         The threshold the condition carries is the lowest the losing train cases
         share, and the held-out losses at a much lower level neither lower it
-        nor join the cases it fires on.
+        nor join the cases it fires on. The fdv fact the losses also share is
+        priced beside it and refused as a blanket, so the family holds three.
         """
 
         store = self._store()
@@ -583,16 +626,18 @@ class ConditionSelectionTest(unittest.TestCase):
         for case_id, when in high + low:
             self._loss(store, case_id, 0, self._holders(case_id), when=when)
         result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
-        self.assertEqual(result.family, 1)
+        self.assertEqual(result.family, 3)
+        screen = {item.handle: item for item in result.screened}["R-top10_holders_pct-ge-80"]
+        self.assertEqual(screen.condition["all"][0], {"fact": "top10_holders_pct", "op": ">=", "value": 80.0})
         self.assertEqual(
-            result.screened[0].condition["all"][0],
-            {"fact": "top10_holders_pct", "op": ">=", "value": 80.0},
-        )
-        self.assertEqual(
-            result.screened[0].stats.fired,
+            screen.stats.fired,
             len([item for item in result.considered if item.snapshot.facts["top10_holders_pct"] == 80]),
         )
-        self.assertLess(result.screened[0].stats.fired, len(result.considered))
+        self.assertLess(screen.stats.fired, len(result.considered))
+        blanket = [item for item in result.screened if item.handle.startswith("R-fdv_usd")]
+        self.assertEqual(len(blanket), 2)
+        for item in blanket:
+            self.assertTrue(item.rejected[0].startswith("blanket:"), item.rejected)
 
     def _win(self, store: Store, case_id: str, day: int, facts: dict) -> None:
         when = WHEN + timedelta(days=day)
@@ -645,9 +690,10 @@ class ConditionSelectionTest(unittest.TestCase):
     def test_the_skips_cannot_pick_the_fact(self) -> None:
         """Eight losses at one alpha and four winners at a lower one.
 
-        The candidate the run builds cites the alpha the losses share. Five
-        skipped cases arrive carrying a different beta: they add no candidate
-        and leave the condition and its p-value exactly where they were.
+        The candidate the run builds cites the alpha the losses share. The beta
+        both sides answer with is priced too and refused for firing the whole
+        book. Five skipped cases arrive carrying a different beta: they add no
+        candidate and leave the condition and its p-value exactly where they were.
         """
 
         store = self._store()
@@ -656,8 +702,9 @@ class ConditionSelectionTest(unittest.TestCase):
         for index in range(4):
             self._win(store, f"case_win_{index}", 8 + index, {"alpha_pct": 40, "beta_pct": 60, "price_usd": 1})
         result = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)
-        self.assertEqual(result.family, 1)
+        self.assertEqual(result.family, 2)
         self.assertEqual(result.screened[0].condition["all"][0], {"fact": "alpha_pct", "op": ">=", "value": 80.0})
+        self.assertTrue(result.screened[1].rejected[0].startswith("blanket:"), result.screened[1].rejected)
         for index in range(5):
             self._skip(store, f"case_skip_{index}", 11 + index, {"alpha_pct": 80, "beta_pct": 20, "price_usd": 1})
         skipped_book = consolidate(store, now=utc(2026, 12, 5, 12, 0, 0), agent_id=AGENT, draft=lambda c, cases: TEXT)

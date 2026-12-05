@@ -318,6 +318,7 @@ class MemoryItem(PriorModel):
 class Subject(PriorModel):
     id: str = Field(min_length=1)
     external_id: str = Field(min_length=1)
+    address: str | None = None
     agent_id: str = Field(min_length=1)
     known_at: UtcDateTime
     created_at: UtcDateTime

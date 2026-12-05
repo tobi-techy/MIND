@@ -649,7 +649,7 @@ class Store:
             raise PriorError("conflict", f"subject {subject.id} already exists", field="id")
         self._conn.execute(
             "INSERT INTO subjects (id, payload, known_at) VALUES (?, ?, ?)",
-            (subject.id, subject.model_dump_json(), subject.known_at.isoformat()),
+            (subject.id, subject.model_dump_json(exclude_none=True), subject.known_at.isoformat()),
         )
         self._commit()
         return subject

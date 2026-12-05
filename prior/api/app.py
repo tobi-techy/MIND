@@ -34,6 +34,7 @@ def create_app(store: Store) -> FastAPI:
                 "conflict": 409,
                 "forbidden_scope": 403,
                 "unauthorized": 401,
+                "rate_limited": 429,
             }.get(exc.type, 400)
             return error(status, exc.type, str(exc), exc.field)
 

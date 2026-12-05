@@ -22,13 +22,17 @@ def _key_row(item: ApiKey) -> dict[str, Any]:
     return row
 
 
+HIDDEN_KINDS = frozenset({"session", "service"})
+KNOWN_SCOPES = frozenset({"record", "recall", "read", "admin"})
+
+
 def list_keys(ctx: Context) -> JSONResponse:
     cutoff = as_of(ctx.query)
     last_used = ctx.store.key_last_used(cutoff)
     rows = [
         _key_row(item.model_copy(update={"last_used_at": last_used.get(item.id)}))
         for item in ctx.store.list_keys(cutoff)
-        if item.agent_id == ctx.agent_id
+        if item.agent_id == ctx.agent_id and item.key_kind not in HIDDEN_KINDS
     ]
     return page(rows, limit(ctx.query), ctx.query.get("cursor"))
 
@@ -38,6 +42,13 @@ def create_key(ctx: Context) -> JSONResponse:
     scopes = body.get("scopes") or ["read"]
     if isinstance(scopes, str):
         scopes = [scopes]
+    for scope in scopes:
+        if scope == "provision" or scope not in ctx.key.scopes:
+            raise PriorError(
+                "forbidden_scope", f"cannot mint {scope}: the calling key does not hold it", field="scopes"
+            )
+        if scope not in KNOWN_SCOPES:
+            raise PriorError("invalid_request", "scopes must be record, recall, read, or admin", field="scopes")
     created, secret = ctx.store.issue_key(
         name=str(body.get("name") or "key"),
         env=str(body.get("env") or ctx.key.env),

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Protocol
 
 from prior.core.models import (
+    Account,
     Agent,
     ApiKey,
     Case,
@@ -84,14 +85,18 @@ class CaseStore(Protocol):
         name: str,
         env: str,
         scopes: tuple[str, ...],
-        agent_id: str,
+        agent_id: str | None,
         synthetic: bool,
         now: datetime,
         secret: str | None = None,
         created_by: KeyCreator | None = None,
+        kind: str | None = None,
+        expires_at: datetime | None = None,
     ) -> tuple[ApiKey, str]: ...
 
-    def authenticate(self, token: str) -> ApiKey | None: ...
+    def authenticate(self, token: str, *, now: datetime | None = None) -> ApiKey | None: ...
+
+    def key(self, key_id: str) -> ApiKey | None: ...
 
     def revoke_key(self, key_id: str, at: datetime) -> ApiKey: ...
 
@@ -104,6 +109,21 @@ class CaseStore(Protocol):
     def record_agent(self, agent: Agent) -> Agent: ...
 
     def agent(self, agent_id: str) -> Agent | None: ...
+
+    def upsert_account(
+        self,
+        *,
+        external_id: str,
+        email: str | None,
+        name: str | None,
+        now: datetime,
+    ) -> Account: ...
+
+    def account(self, account_id: str) -> Account | None: ...
+
+    def account_by_external_id(self, external_id: str) -> Account | None: ...
+
+    def agents_for_account(self, account_id: str) -> tuple[Agent, ...]: ...
 
     def agent_case_stats(self, agent_id: str) -> tuple[int, datetime | None, datetime | None]: ...
 

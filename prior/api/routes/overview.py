@@ -9,8 +9,7 @@ from fastapi.responses import JSONResponse
 
 from prior.core.models import Case, Outcome, RuleChange, RuleVersion
 from prior.core.time import as_utc, format_utc
-from prior.replay import replay
-from prior.services.runner import reading_outcome
+from prior.services.runner import DEFERRED
 
 from prior.api.routes.common import (
     POSITIVE_LABELS,
@@ -31,7 +30,7 @@ def get_overview(ctx: Context) -> JSONResponse:
     outcomes = outcomes_by_case(ctx.store, cutoff)
     rules = [rule for rule in ctx.store.memory_versions(cutoff) if rule.agent_id == ctx.agent_id]
     changes = [change for change in ctx.store.rule_changes(cutoff)]
-    checkbacks = _checkbacks(ctx, cases, cutoff)
+    checkbacks = _checkbacks(cases)
 
     current = _between(cases, cutoff - span, cutoff)
     previous = _between(cases, cutoff - span - span, cutoff - span)
@@ -62,7 +61,7 @@ def get_overview(ctx: Context) -> JSONResponse:
             "window": name,
             "metrics": metrics,
             "daily_saved": _daily_saved(current, outcomes),
-            "memory_health": _memory_health(ctx, rules, cases, checkbacks, cutoff),
+            "memory_health": _memory_health(ctx, rules, checkbacks, cutoff),
             "needs_input": _needs_input(rules, cases, outcomes, checkbacks, cutoff),
             "changes": _changes(changes, rules, cutoff - span, cutoff),
             "recent_decisions": [
@@ -125,36 +124,30 @@ def _daily_saved(cases: Iterable[Case], outcomes: dict[str, Outcome]) -> list[di
     ]
 
 
-def _checkbacks(ctx: Context, cases: Iterable[Case], cutoff: datetime) -> list[tuple[str, str, datetime]]:
-    found: list[tuple[str, str, datetime]] = []
-    for case in cases:
-        for item in ctx.store.case_checkbacks(case.id):
-            if as_utc(item.known_at) > cutoff:
-                continue
-            readings = [row for row in ctx.store.checkback_readings(item.id) if as_utc(row.known_at) <= cutoff]
-            if not readings:
-                found.append((item.id, "pending", as_utc(item.due_at)))
-                continue
-            latest = readings[-1]
-            found.append((item.id, reading_outcome(latest), as_utc(latest.due_at)))
-    return found
+def _checkbacks(cases: Iterable[Case]) -> list[tuple[str, str, datetime]]:
+    """The visible view already carries each case's check-backs with their latest reading."""
+    return [
+        (item.id, _checkback_state(item), as_utc(item.due_at))
+        for case in cases
+        for item in case.check_backs
+    ]
+
+
+def _checkback_state(item) -> str:
+    if item.status == "settled":
+        return "settled"
+    if item.status == "failed":
+        return "deferred" if item.error == DEFERRED else "failed"
+    return "pending"
 
 
 def _memory_health(
     ctx: Context,
     rules: list[RuleVersion],
-    cases: list[Case],
     checkbacks: list[tuple[str, str, datetime]],
     cutoff: datetime,
 ) -> dict[str, Any]:
-    replayable = [case for case in cases if case.recalled is not None]
-    passed = 0
-    for case in replayable:
-        try:
-            if replay(ctx.store, case.id).passed:
-                passed += 1
-        except Exception:
-            continue
+    passed, total = ctx.store.replay_audit_counts(ctx.agent_id, cutoff)
     learned = max((as_utc(rule.known_at) for rule in rules), default=None)
     failed = sum(1 for _, state, _ in checkbacks if state == "failed")
     deferred = sum(1 for _, state, _ in checkbacks if state == "deferred")
@@ -163,7 +156,7 @@ def _memory_health(
         "rules_active": sum(1 for rule in rules if rule.status == "current"),
         "rules_waiting": sum(1 for rule in rules if rule.status == "proposed"),
         "last_rule_learned": format_utc(learned) if learned is not None else None,
-        "replay": {"passed": passed, "total": len(replayable)},
+        "replay": {"passed": passed, "total": total},
         "late_checkbacks": failed + overdue,
         "deferred_checkbacks": deferred,
     }

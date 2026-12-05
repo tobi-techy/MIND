@@ -834,7 +834,8 @@ def _set_reads(agent: AgentReads) -> str:
         return f"`{agent.agent_id}`: no window carries a priced pair, so there is no with-against-without number here."
     said = (
         f"`{agent.agent_id}`: over the held-out weeks, {held.cases} cases from {_instant(held.first)} to "
-        f"{_instant(held.last)} with {held.refusals} of them refused, `{TREATMENT}` reads {_number(held.delta)} "
+        f"{_instant(held.last)} with {held.refusals} of them refused ({_rate(held.refusals, held.cases)}%), "
+        f"`{TREATMENT}` reads {_number(held.delta)} "
         f"points per case against `{BASELINE}`, interval {_interval(held.ci_low, held.ci_high)} over "
         f"{_blocks(held.blocks)}, so {_verdict_of(held.ci_low, held.ci_high)}"
     )
@@ -850,7 +851,8 @@ def _set_reads(agent: AgentReads) -> str:
     if whole is not None and whole.delta is not None:
         said += (
             f" The whole set reads {_number(whole.delta)}, interval {_interval(whole.ci_low, whole.ci_high)} over "
-            f"{_blocks(whole.blocks)}, with {whole.refusals} of {whole.cases} cases refused."
+            f"{_blocks(whole.blocks)}, with {whole.refusals} of {whole.cases} cases refused "
+            f"({_rate(whole.refusals, whole.cases)}%)."
         )
     return said
 
@@ -1020,10 +1022,28 @@ def _consolidations(agent: AgentReads, treatment: ArmReads) -> str:
     return said + "."
 
 
+LISTED_PER_REASON = 8
+
+
 def _reasons(reasons: tuple[tuple[str, int], ...]) -> str:
+    """The gate's verdicts, with one refuser kind listed eight deep and the rest left to the render file."""
+
     if not reasons:
         return ""
-    return " (" + ", ".join(f"{name} {count}" for name, count in reasons) + ")"
+    groups: dict[str, list[tuple[str, int]]] = {}
+    for name, count in reasons:
+        groups.setdefault(name.split(":", 1)[0], []).append((name, count))
+    shown: list[str] = []
+    spare = 0
+    for kind, group in groups.items():
+        shown.extend(f"{name} {count}" for name, count in group[:LISTED_PER_REASON])
+        if len(group) > LISTED_PER_REASON:
+            spare += len(group) - LISTED_PER_REASON
+            shown.append(f"{kind} {len(group) - LISTED_PER_REASON} more")
+    said = " (" + ", ".join(shown) + ")"
+    if spare:
+        said += f"; the other {spare} are each named in `evals/report.json`"
+    return said
 
 
 def _verdict(delta: DeltaReads) -> str:
@@ -1059,6 +1079,7 @@ def markdown(report: Report) -> str:
         lines.extend(["", "### With and without, per set", "", _agent_windows(agent)])
         lines.extend(["", "### What refused each skip", "", _skip_table(agent)])
         lines.extend(["", "### Who refused, by name", "", _blame_table(agent)])
+        lines.extend(["", "### The held-out cases it refused", "", _held_out_cases(agent)])
         lines.extend(["", "### The three cases the memory changed", ""])
         lines.extend(_examples_block(agent))
         lines.extend(["", "### What the gate refused", ""])
@@ -1068,15 +1089,58 @@ def markdown(report: Report) -> str:
 
 def _agent_windows(agent: AgentReads) -> str:
     lines = [
-        "| Set | Cases | From | To | Refusals | `prior - no_memory` (%) | 95% CI |",
-        "|---|---|---|---|---|---|---|",
+        "| Set | Cases | From | To | Refusals | Refused (%) | Blocks | `prior - no_memory` (%) | 95% CI |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for window in agent.windows:
         lines.append(
             f"| {window.label} | {window.cases} | {_instant(window.first)} | {_instant(window.last)} "
-            f"| {window.refusals} | {_number(window.delta)} | {_interval(window.ci_low, window.ci_high)} |"
+            f"| {window.refusals} | {_rate(window.refusals, window.cases)} | {_blocks(window.blocks)} "
+            f"| {_number(window.delta)} | {_interval(window.ci_low, window.ci_high)} |"
         )
     return "\n".join(lines)
+
+
+def _rate(part: int, whole: int) -> str:
+    if not whole:
+        return "-"
+    return f"{100 * part / whole:.1f}"
+
+
+def _held_out_cases(agent: AgentReads) -> str:
+    """Every held-out case the memory refused, named by the layer that refused it and what that refusal gave up."""
+
+    held = tuple(sorted((blame for blame in agent.blames if blame.held_out), key=lambda b: (b.decided_at, b.case_id)))
+    if not held:
+        return "No held-out case was refused on this set, so no skip there is priced here."
+    won = sum(1 for blame in held if blame.excess_pct is not None and blame.excess_pct < 0)
+    cost = sum(1 for blame in held if blame.excess_pct is not None and blame.excess_pct > 0)
+    lines = [
+        f"All {len(held)} cases `{TREATMENT}` refused in the held-out weeks, each named by the layer that refused it. "
+        f"The refusal won on {won} of them, because the case went on to lose, and cost a runner on {cost}. "
+        "This is a record of what happened, not an input to the gate: nothing here loosens a threshold, and the "
+        "loosening the gate does is derived from the tuning weeks only.",
+        "",
+        "| Case | Decided | Refused by | Its own excess (%) | A skip there | Cited evidence |",
+        "|---|---|---|---|---|---|",
+    ]
+    for blame in held:
+        cited = ", ".join(f"`{item}`" for item in blame.evidence) or "-"
+        lines.append(
+            f"| `{blame.case_id}` | {_instant(blame.decided_at)} | `{blame.refused_by or 'nothing'}` "
+            f"| {_number(blame.excess_pct)} | {_skip_verdict(blame.excess_pct)} | {cited} |"
+        )
+    return "\n".join(lines)
+
+
+def _skip_verdict(excess: float | None) -> str:
+    if excess is None:
+        return "unpriced"
+    if excess < 0:
+        return "won"
+    if excess > 0:
+        return "cost a runner"
+    return "flat"
 
 
 def _skip_table(agent: AgentReads) -> str:

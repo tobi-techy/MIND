@@ -16,6 +16,7 @@ from prior.core.models import EvalSummary
 from prior.core.time import as_utc, format_utc
 from prior.sdk.models import new_id
 from prior.services.evals import ARMS, BASELINE, TREATMENT, walk_forward
+from prior.store.sqlite import Store
 
 MODE = "walk_forward"
 
@@ -93,7 +94,7 @@ def run_eval(ctx: Context) -> JSONResponse | StreamingResponse:
     report_id = new_id("eval")
     run = _Run(id=report_id, agent_id=ctx.agent_id, total=_pending(ctx, now))
     RUNS.claim(run)
-    threading.Thread(target=_work, args=(ctx, run, now), daemon=True).start()
+    threading.Thread(target=_work, args=(ctx.store, run, now), daemon=True).start()
     if "text/event-stream" in ctx.headers.get("accept", "").lower():
         return named_sse(_stream(run))
     return JSONResponse({"id": report_id, "status": "running"}, status_code=202)
@@ -122,10 +123,11 @@ def _pending(ctx: Context, clock: datetime) -> int:
     return len(cases) * len(ARMS)
 
 
-def _work(ctx: Context, run: _Run, now: datetime) -> None:
+def _work(store: Store, run: _Run, now: datetime) -> None:
+    worker = store if store.path == ":memory:" else Store(store.path)
     try:
         report = walk_forward(
-            ctx.store, now=now, agent_id=run.agent_id, report_id=run.id, progress=_progress(run)
+            worker, now=now, agent_id=run.agent_id, report_id=run.id, progress=_progress(run)
         )
     except PriorError as exc:
         _settle(run, failure=(exc.type, str(exc)))
@@ -134,6 +136,8 @@ def _work(ctx: Context, run: _Run, now: datetime) -> None:
     else:
         _settle(run, report=report)
     finally:
+        if worker is not store:
+            worker.close()
         RUNS.release(run)
 
 

@@ -570,7 +570,7 @@ class Store:
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     stored.id,
-                    stored.model_dump_json(),
+                    stored.model_dump_json(exclude_none=True),
                     stored.decided_at.isoformat(),
                     stored.recorded_at.isoformat(),
                     stored.known_at.isoformat(),
@@ -613,7 +613,7 @@ class Store:
                 (
                     outcome.case_id,
                     outcome.version,
-                    outcome.model_dump_json(),
+                    outcome.model_dump_json(exclude_none=True),
                     outcome.settled_at.isoformat(),
                     outcome.known_at.isoformat(),
                 ),
@@ -850,7 +850,7 @@ class Store:
             raise PriorError("time_order_violation", "known_at cannot be earlier than due_at", field="known_at")
         self._conn.execute(
             "INSERT INTO checkback_readings (id, checkback_id, known_at, payload) VALUES (?, ?, ?, ?)",
-            (reading.id, reading.checkback_id, reading.known_at.isoformat(), reading.model_dump_json()),
+            (reading.id, reading.checkback_id, reading.known_at.isoformat(), reading.model_dump_json(exclude_none=True)),
         )
         self._commit()
 
@@ -877,7 +877,7 @@ class Store:
     def _insert_execution(self, execution: Execution) -> None:
         self._conn.execute(
             "INSERT INTO executions (case_id, version, known_at, payload) VALUES (?, ?, ?, ?)",
-            (execution.case_id, execution.version, execution.known_at.isoformat(), execution.model_dump_json()),
+            (execution.case_id, execution.version, execution.known_at.isoformat(), execution.model_dump_json(exclude_none=True)),
         )
 
     def append_warning(self, warning: CaseWarning) -> CaseWarning:
@@ -894,7 +894,7 @@ class Store:
                 warning.case_id,
                 warning.stage,
                 warning.known_at.isoformat(),
-                warning.model_dump_json(),
+                warning.model_dump_json(exclude_none=True),
             ),
         )
 
@@ -1070,7 +1070,7 @@ class Store:
                 stored.owner_name,
                 stored.owner_email,
                 stored.created_at.isoformat(),
-                stored.model_dump_json(),
+                stored.model_dump_json(exclude_none=True),
             ),
         )
         self._commit()
@@ -1219,7 +1219,7 @@ class Store:
             INSERT INTO worker_heartbeat (id, known_at, payload) VALUES ('worker', ?, ?)
             ON CONFLICT(id) DO UPDATE SET known_at = excluded.known_at, payload = excluded.payload
             """,
-            (as_utc(now).isoformat(), beat.model_dump_json()),
+            (as_utc(now).isoformat(), beat.model_dump_json(exclude_none=True)),
         )
         self._commit()
         return beat
@@ -1348,7 +1348,7 @@ class Store:
                 item.horizon,
                 item.due_at.isoformat(),
                 item.known_at.isoformat(),
-                item.model_dump_json(),
+                item.model_dump_json(exclude_none=True),
             ),
         )
 

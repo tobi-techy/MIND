@@ -7,13 +7,20 @@ from here instead of hard-coding them. The token and its hash are never returned
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
 
 from fastapi.responses import JSONResponse
 
 from prior.api.routes.common import Context
 from prior.core.time import format_utc
 
-VERSION = "0.1.0"
+try:
+    VERSION = version("prior-sdk")
+except PackageNotFoundError:
+    VERSION = "0.0.0"
+
+# The only plan the server knows about. Nothing else reports one, so this is not
+# per-account data and must not be read as if it were.
 PLAN = {"id": "dev", "name": "Developer"}
 CACHE_SECONDS = 60
 

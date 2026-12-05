@@ -23,6 +23,7 @@ from prior.core.models import (
     Execution,
     Heartbeat,
     Outcome,
+    OutcomePending,
     RuleChange,
     RuleVersion,
     Subject,
@@ -33,13 +34,37 @@ from prior.services.checkback import MAX_ATTEMPTS, schedule_checkbacks
 
 SETTLE_NO_ATTRIBUTION = "outcome settled without attribution"
 
+
+def _closed_rules(
+    rules: Sequence[RuleVersion],
+    rule_changes: Sequence[RuleChange],
+    cutoff: datetime,
+) -> tuple[RuleVersion, ...]:
+    """Rule versions as they stood at the cutoff: a change known by then closes its version."""
+    changes: dict[str, list[RuleChange]] = {}
+    for change in rule_changes:
+        if change.known_at <= cutoff:
+            changes.setdefault(change.rule_version_id, []).append(change)
+    closed: list[RuleVersion] = []
+    for rule in rules:
+        applicable = changes.get(rule.id, [])
+        if not applicable:
+            closed.append(rule)
+            continue
+        earliest = min(applicable, key=lambda item: item.at)
+        kinds = {item.change for item in applicable}
+        status = "revoked" if "revoked" in kinds else "paused" if "paused" in kinds else "replaced"
+        closed.append(rule.model_copy(update={"valid_to": earliest.at, "status": status}))
+    return tuple(closed)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases (
     id TEXT PRIMARY KEY,
     payload TEXT NOT NULL,
     decided_at TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
-    known_at TEXT NOT NULL
+    known_at TEXT NOT NULL,
+    agent_id TEXT
 );
 CREATE TABLE IF NOT EXISTS outcomes (
     case_id TEXT NOT NULL,
@@ -157,6 +182,22 @@ CREATE TABLE IF NOT EXISTS outcomes_seen (
 CREATE TABLE IF NOT EXISTS rule_versions_seen (id TEXT NOT NULL);
 """
 
+_INDEXES = """
+CREATE INDEX IF NOT EXISTS cases_decided ON cases(decided_at, id);
+CREATE INDEX IF NOT EXISTS cases_known_at ON cases(known_at);
+CREATE INDEX IF NOT EXISTS cases_agent_decided ON cases(agent_id, decided_at);
+CREATE INDEX IF NOT EXISTS outcomes_case_version ON outcomes(case_id, version);
+CREATE INDEX IF NOT EXISTS outcomes_known_at ON outcomes(known_at);
+CREATE INDEX IF NOT EXISTS checkbacks_case ON checkbacks(case_id);
+CREATE INDEX IF NOT EXISTS checkbacks_due ON checkbacks(due_at);
+CREATE INDEX IF NOT EXISTS readings_checkback ON checkback_readings(checkback_id, known_at);
+CREATE INDEX IF NOT EXISTS warnings_case ON case_warnings(case_id);
+CREATE INDEX IF NOT EXISTS rules_known_at ON rule_versions(known_at);
+CREATE INDEX IF NOT EXISTS calls_agent ON api_calls(agent_id, known_at);
+CREATE INDEX IF NOT EXISTS calls_key ON api_calls(key_id, known_at);
+CREATE INDEX IF NOT EXISTS rule_changes_version ON rule_changes(rule_version_id);
+"""
+
 _APPEND_ONLY = (
     ("cases_no_update", "cases", "UPDATE"),
     ("cases_no_delete", "cases", "DELETE"),
@@ -206,16 +247,34 @@ class ReplayAudit:
     store_version: int
 
 
+@dataclass(frozen=True)
+class _Decoded:
+    """Every row in the store, decoded, at one store version."""
+
+    cases: tuple[Case, ...]
+    outcomes: tuple[Outcome, ...]
+    rules: tuple[RuleVersion, ...]
+    rule_changes: tuple[RuleChange, ...]
+    subjects: tuple[Subject, ...]
+    executions: dict[str, list[tuple[datetime, Execution]]]
+    checkbacks: dict[str, list[CheckBack]]
+    readings: dict[str, list[CheckBackReading]]
+    warnings: dict[str, list[CaseWarning]]
+
+
 class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
         self._writes = 0
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._decoded: tuple[int, _Decoded] | None = None
+        self._view: tuple[tuple[datetime, int], VisibleAt] | None = None
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA recursive_triggers = ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         for name, table, action in _APPEND_ONLY:
             self._conn.execute(
                 f"""
@@ -277,6 +336,7 @@ class Store:
                     END
                     """
                 )
+        self._conn.executescript(_INDEXES)
         self._commit()
 
     def close(self) -> None:
@@ -289,26 +349,49 @@ class Store:
     def _commit(self) -> None:
         self._conn.commit()
         self._writes += 1
+        self._decoded = None
+        self._view = None
+
+    def _migrate(self) -> None:
+        """Give a store written before `cases.agent_id` the column, backfilled from the payload.
+
+        The rows are append-only, so the update trigger is lifted for the backfill alone and
+        reinstated by the trigger loop that follows.
+        """
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(cases)")}
+        if "agent_id" in columns:
+            return
+        self._conn.execute("DROP TRIGGER IF EXISTS cases_no_update")
+        self._conn.execute("ALTER TABLE cases ADD COLUMN agent_id TEXT")
+        self._conn.execute("UPDATE cases SET agent_id = json_extract(payload, '$.agent_id')")
+        self._conn.commit()
 
     def visible_at(self, t: datetime) -> VisibleAt:
+        """The store at one cutoff. Rows decode once per store version; the partition is per cutoff."""
         cutoff = as_utc(t)
+        exact = (cutoff, self._writes)
+        if self._view is not None and self._view[0] == exact:
+            return self._view[1]
+        decoded = self._decode()
         view = visible_at(
             {
-                "cases": self._load_cases(),
-                "outcomes": self._load_outcomes(),
-                "rule_versions": self._rules_closed_at(cutoff),
-                "subjects": self._load_subjects(),
+                "cases": decoded.cases,
+                "outcomes": decoded.outcomes,
+                "rule_versions": _closed_rules(decoded.rules, decoded.rule_changes, cutoff),
+                "subjects": decoded.subjects,
             },
             cutoff,
         )
-        checkbacks = self._checkbacks_by_case()
-        readings = self._readings_by_checkback()
-        warnings = self._warnings_by_case()
-        return VisibleAt(
+        snapshot = VisibleAt(
             as_of=view.as_of,
             cases=tuple(
                 self._decorate_case(
-                    case, cutoff, checkbacks=checkbacks, readings=readings, warnings=warnings
+                    case,
+                    cutoff,
+                    executions=decoded.executions,
+                    checkbacks=decoded.checkbacks,
+                    readings=decoded.readings,
+                    warnings=decoded.warnings,
                 )
                 for case in view.cases
             ),
@@ -319,6 +402,26 @@ class Store:
             excluded_as_future=view.excluded_as_future,
             closed_rule_versions=view.closed_rule_versions,
         )
+        self._view = (exact, snapshot)
+        return snapshot
+
+    def _decode(self) -> _Decoded:
+        if self._decoded is None or self._decoded[0] != self._writes:
+            self._decoded = (
+                self._writes,
+                _Decoded(
+                    cases=self._load_cases(),
+                    outcomes=self._load_outcomes(),
+                    rules=self._load_rules(),
+                    rule_changes=self._load_rule_changes(),
+                    subjects=self._load_subjects(),
+                    executions=self._executions_by_case(),
+                    checkbacks=self._checkbacks_by_case(),
+                    readings=self._readings_by_checkback(),
+                    warnings=self._warnings_by_case(),
+                ),
+            )
+        return self._decoded[1]
 
     def cases(self, as_of: datetime) -> tuple[Case, ...]:
         return self.visible_at(as_of).cases
@@ -341,10 +444,27 @@ class Store:
         return self.visible_at(as_of).subjects
 
     def get_case(self, case_id: str, as_of: datetime) -> Case | None:
-        for case in self.cases(as_of):
-            if case.id == case_id:
-                return case
-        return None
+        """One case and its own rows. Nothing else in the store is read."""
+        cutoff = as_utc(as_of)
+        row = self._conn.execute("SELECT payload FROM cases WHERE id = ?", (case_id,)).fetchone()
+        if row is None:
+            return None
+        case = Case.model_validate_json(row["payload"])
+        if case.known_at > cutoff or case.decided_at > cutoff:
+            return None
+        outcome = self.latest_outcome(case_id, cutoff)
+        if outcome is not None:
+            case = case.model_copy(update={"outcome": outcome})
+        elif self._conn.execute("SELECT 1 FROM outcomes WHERE case_id = ? LIMIT 1", (case_id,)).fetchone():
+            case = case.model_copy(update={"outcome": OutcomePending(case_id=case_id)})
+        return self._decorate_case(
+            case,
+            cutoff,
+            executions=self._executions_by_case((case_id,)),
+            checkbacks=self._checkbacks_by_case((case_id,)),
+            readings=self._readings_by_checkback((case_id,)),
+            warnings=self._warnings_by_case((case_id,)),
+        )
 
     def decision_record(self, case_id: str) -> Case:
         row = self._conn.execute("SELECT payload FROM cases WHERE id = ?", (case_id,)).fetchone()
@@ -353,12 +473,19 @@ class Store:
         return Case.model_validate_json(row["payload"])
 
     def known_at(self, object_id: str) -> datetime | None:
-        for obj in (*self._load_cases(), *self._load_rules(), *self._load_subjects()):
-            if obj.id == object_id:
-                return obj.known_at
-        for reading in self._load_readings():
-            if reading.id == object_id or reading.checkback_id == object_id:
-                return reading.known_at
+        for table in ("cases", "rule_versions", "subjects"):
+            row = self._conn.execute(
+                f"SELECT known_at FROM {table} WHERE id = ?", (object_id,)
+            ).fetchone()
+            if row is not None:
+                return as_utc(datetime.fromisoformat(row["known_at"]))
+        row = self._conn.execute(
+            "SELECT known_at FROM checkback_readings WHERE id = ? OR checkback_id = ?"
+            " ORDER BY known_at LIMIT 1",
+            (object_id, object_id),
+        ).fetchone()
+        if row is not None:
+            return as_utc(datetime.fromisoformat(row["known_at"]))
         row = self._conn.execute(
             "SELECT known_at FROM checkbacks WHERE id = ?",
             (object_id,),
@@ -403,37 +530,51 @@ class Store:
             )
         stored = case.model_copy(update={"outcome": None, "check_backs": (), "warnings": ()})
         execution = case.execution
+        scheduled = tuple(schedule_checkbacks(stored, horizons))
+        warnings = tuple(
+            CaseWarning(
+                id=warning_id(stored.id, "record", text),
+                case_id=stored.id,
+                stage="record",
+                text=text,
+                known_at=stored.recorded_at,
+                synthetic=stored.synthetic,
+            )
+            for text in case.warnings
+        )
         try:
             self._conn.execute(
-                "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at, agent_id)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     stored.id,
                     stored.model_dump_json(),
                     stored.decided_at.isoformat(),
                     stored.recorded_at.isoformat(),
                     stored.known_at.isoformat(),
+                    stored.agent_id,
                 ),
             )
-            for item in schedule_checkbacks(stored, horizons):
+            for item in scheduled:
                 self._insert_checkback(item)
             if execution is not None:
                 self._insert_execution(execution)
-            for warning in case.warnings:
-                self._insert_warning(
-                    CaseWarning(
-                        id=warning_id(stored.id, "record", warning),
-                        case_id=stored.id,
-                        stage="record",
-                        text=warning,
-                        known_at=stored.recorded_at,
-                        synthetic=stored.synthetic,
-                    )
-                )
+            for warning in warnings:
+                self._insert_warning(warning)
             self._commit()
         except Exception:
             self._conn.rollback()
             raise
-        return self._decorate_case(stored, stored.recorded_at)
+        return self._decorate_case(
+            stored,
+            stored.recorded_at,
+            executions={
+                stored.id: [] if execution is None else [(execution.known_at, execution)]
+            },
+            checkbacks={stored.id: list(scheduled)},
+            readings={},
+            warnings={stored.id: list(warnings)},
+        )
 
     def record_outcome(self, outcome: Outcome) -> Outcome:
         case = self._require_case(outcome.case_id)
@@ -516,7 +657,12 @@ class Store:
         for case_id in evidence:
             case = self._require_case(case_id)
             times.append(case.known_at)
-            times.extend(outcome.known_at for outcome in self._load_outcomes() if outcome.case_id == case_id)
+            times.extend(
+                as_utc(datetime.fromisoformat(row["known_at"]))
+                for row in self._conn.execute(
+                    "SELECT known_at FROM outcomes WHERE case_id = ?", (case_id,)
+                ).fetchall()
+            )
         return times
 
     def _input_times(self, inputs: tuple[str, ...]) -> list[datetime]:
@@ -571,7 +717,13 @@ class Store:
         return self._load_checkbacks((case_id,))
 
     def checkback_readings(self, checkback_id: str) -> tuple[CheckBackReading, ...]:
-        return tuple(row for row in self._load_readings() if row.checkback_id == checkback_id)
+        return tuple(
+            CheckBackReading.model_validate_json(row["payload"])
+            for row in self._conn.execute(
+                "SELECT payload FROM checkback_readings WHERE checkback_id = ? ORDER BY known_at, id",
+                (checkback_id,),
+            ).fetchall()
+        )
 
     def agent_checkbacks(
         self,
@@ -607,7 +759,7 @@ class Store:
                 ORDER BY r2.known_at DESC, r2.id DESC
                 LIMIT 1
             )
-            WHERE json_extract(c.payload, '$.agent_id') = ?
+            WHERE c.agent_id = ?
               AND cb.known_at <= ?
               AND (? IS NULL OR cb.horizon = ?)
               AND (? IS NULL OR cb.case_id = ?)
@@ -655,12 +807,18 @@ class Store:
         view = visible_at(
             {"cases": cases, "outcomes": outcomes, "rule_versions": (), "subjects": ()}, cutoff
         )
+        executions = self._executions_by_case(wanted)
         checkbacks = self._checkbacks_by_case(wanted)
         readings = self._readings_by_checkback(wanted)
         warnings = self._warnings_by_case(wanted)
         return {
             case.id: self._decorate_case(
-                case, cutoff, checkbacks=checkbacks, readings=readings, warnings=warnings
+                case,
+                cutoff,
+                executions=executions,
+                checkbacks=checkbacks,
+                readings=readings,
+                warnings=warnings,
             )
             for case in view.cases
         }
@@ -674,11 +832,19 @@ class Store:
         )
         self._commit()
 
-    def latest_outcome(self, case_id: str) -> Outcome | None:
-        found = [item for item in self._load_outcomes() if item.case_id == case_id]
-        if not found:
-            return None
-        return max(found, key=lambda item: item.version)
+    def latest_outcome(self, case_id: str, as_of: datetime | None = None) -> Outcome | None:
+        cutoff = None if as_of is None else as_utc(as_of)
+        latest: Outcome | None = None
+        rows = self._conn.execute(
+            "SELECT payload FROM outcomes WHERE case_id = ? ORDER BY version", (case_id,)
+        ).fetchall()
+        for row in rows:
+            outcome = Outcome.model_validate_json(row["payload"])
+            if cutoff is not None and (outcome.known_at > cutoff or outcome.settled_at > cutoff):
+                continue
+            if latest is None or outcome.version > latest.version:
+                latest = outcome
+        return latest
 
     def record_execution(self, execution: Execution) -> Execution:
         self._require_case(execution.case_id)
@@ -776,7 +942,7 @@ class Store:
             SELECT COUNT(*) AS total, COALESCE(SUM(a.passed), 0) AS passed
             FROM cases c
             JOIN replay_audits a ON a.case_id = c.id
-            WHERE json_extract(c.payload, '$.agent_id') = ?
+            WHERE c.agent_id = ?
               AND julianday(c.known_at) <= julianday(?)
               AND julianday(a.known_at) <= julianday(?)
             """,
@@ -864,7 +1030,7 @@ class Store:
         """One aggregate: how many cases the agent has, and the span of their decisions."""
         row = self._conn.execute(
             "SELECT COUNT(*) AS n, MIN(decided_at) AS first, MAX(decided_at) AS last FROM cases"
-            " WHERE json_extract(payload, '$.agent_id') = ?",
+            " WHERE agent_id = ?",
             (agent_id,),
         ).fetchone()
         return (
@@ -1113,10 +1279,12 @@ class Store:
         case: Case,
         cutoff: datetime,
         *,
+        executions: dict[str, list[tuple[datetime, Execution]]] | None = None,
         checkbacks: dict[str, list[CheckBack]] | None = None,
         readings: dict[str, list[CheckBackReading]] | None = None,
         warnings: dict[str, list[CaseWarning]] | None = None,
     ) -> Case:
+        executions = self._executions_by_case() if executions is None else executions
         checkbacks = self._checkbacks_by_case() if checkbacks is None else checkbacks
         readings = self._readings_by_checkback() if readings is None else readings
         warnings = self._warnings_by_case() if warnings is None else warnings
@@ -1130,7 +1298,8 @@ class Store:
             visible_checkbacks.append(
                 apply_reading(item, item_readings[-1] if item_readings else None)
             )
-        execution = self._execution_at(case.id, cutoff)
+        visible_executions = [row for when, row in executions.get(case.id, ()) if when <= cutoff]
+        execution = visible_executions[-1] if visible_executions else None
         visible_warnings = tuple(
             item.text for item in warnings.get(case.id, ()) if item.known_at <= cutoff
         )
@@ -1142,34 +1311,34 @@ class Store:
             }
         )
 
-    def _execution_at(self, case_id: str, cutoff: datetime) -> Execution | None:
-        rows = self._conn.execute(
-            "SELECT payload, known_at FROM executions WHERE case_id = ? ORDER BY version",
-            (case_id,),
-        ).fetchall()
-        visible = [
-            Execution.model_validate_json(row["payload"])
-            for row in rows
-            if as_utc(datetime.fromisoformat(row["known_at"])) <= cutoff
-        ]
-        return visible[-1] if visible else None
+    def _executions_by_case(
+        self, case_ids: Sequence[str] | None = None
+    ) -> dict[str, list[tuple[datetime, Execution]]]:
+        """Executions in version order, per case: one query instead of one per case."""
+        if case_ids is None:
+            rows = self._conn.execute(
+                "SELECT case_id, payload, known_at FROM executions ORDER BY case_id, version"
+            ).fetchall()
+        else:
+            marks = ", ".join("?" for _ in case_ids)
+            rows = self._conn.execute(
+                "SELECT case_id, payload, known_at FROM executions"
+                f" WHERE case_id IN ({marks}) ORDER BY case_id, version",
+                tuple(case_ids),
+            ).fetchall()
+        grouped: dict[str, list[tuple[datetime, Execution]]] = {}
+        for row in rows:
+            grouped.setdefault(row["case_id"], []).append(
+                (
+                    as_utc(datetime.fromisoformat(row["known_at"])),
+                    Execution.model_validate_json(row["payload"]),
+                )
+            )
+        return grouped
 
     def _rules_closed_at(self, cutoff: datetime) -> tuple[RuleVersion, ...]:
-        changes: dict[str, list[RuleChange]] = {}
-        for change in self._load_rule_changes():
-            if change.known_at <= cutoff:
-                changes.setdefault(change.rule_version_id, []).append(change)
-        closed: list[RuleVersion] = []
-        for rule in self._load_rules():
-            applicable = changes.get(rule.id, [])
-            if not applicable:
-                closed.append(rule)
-                continue
-            earliest = min(applicable, key=lambda item: item.at)
-            kinds = {item.change for item in applicable}
-            status = "revoked" if "revoked" in kinds else "paused" if "paused" in kinds else "replaced"
-            closed.append(rule.model_copy(update={"valid_to": earliest.at, "status": status}))
-        return tuple(closed)
+        decoded = self._decode()
+        return _closed_rules(decoded.rules, decoded.rule_changes, cutoff)
 
     def _load_checkbacks(self, case_ids: Sequence[str] | None = None) -> tuple[CheckBack, ...]:
         rows = self._conn.execute(

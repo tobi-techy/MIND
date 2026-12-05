@@ -130,11 +130,13 @@ class OverviewScaleTest(unittest.TestCase):
                     seeded.decided_at.isoformat(),
                     seeded.recorded_at.isoformat(),
                     seeded.known_at.isoformat(),
+                    seeded.agent_id,
                 )
             )
             audits.append((seeded.id, 1, 1, 0, NOW.isoformat(), 1))
         cls.store._conn.executemany(
-            "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO cases (id, payload, decided_at, recorded_at, known_at, agent_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
             rows,
         )
         cls.store._conn.executemany(

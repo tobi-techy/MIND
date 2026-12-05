@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from prior.core.errors import PriorError
 from prior.core.models import (
+    Agent,
     ApiKey,
     Case,
     CaseWarning,
@@ -91,6 +92,14 @@ CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     known_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_name TEXT,
+    owner_email TEXT,
+    created_at TEXT NOT NULL,
     payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS api_key_revocations (
@@ -819,6 +828,50 @@ class Store:
     def key_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS n FROM api_keys").fetchone()
         return int(row["n"])
+
+    def record_agent(self, agent: Agent) -> Agent:
+        """Upsert by id: naming the same agent again renames it and keeps its first `created_at`."""
+        held = self.agent(agent.id)
+        stored = agent if held is None else agent.model_copy(
+            update={
+                "owner_name": agent.owner_name or held.owner_name,
+                "owner_email": agent.owner_email or held.owner_email,
+                "created_at": held.created_at,
+            }
+        )
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO agents (id, name, owner_name, owner_email, created_at, payload)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                stored.id,
+                stored.name,
+                stored.owner_name,
+                stored.owner_email,
+                stored.created_at.isoformat(),
+                stored.model_dump_json(),
+            ),
+        )
+        self._commit()
+        return stored
+
+    def agent(self, agent_id: str) -> Agent | None:
+        row = self._conn.execute("SELECT payload FROM agents WHERE id = ?", (agent_id,)).fetchone()
+        return None if row is None else Agent.model_validate_json(row["payload"])
+
+    def agent_case_stats(self, agent_id: str) -> tuple[int, datetime | None, datetime | None]:
+        """One aggregate: how many cases the agent has, and the span of their decisions."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n, MIN(decided_at) AS first, MAX(decided_at) AS last FROM cases"
+            " WHERE json_extract(payload, '$.agent_id') = ?",
+            (agent_id,),
+        ).fetchone()
+        return (
+            int(row["n"]),
+            None if row["first"] is None else as_utc(datetime.fromisoformat(row["first"])),
+            None if row["last"] is None else as_utc(datetime.fromisoformat(row["last"])),
+        )
 
     def issue_key(
         self,

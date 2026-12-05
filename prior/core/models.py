@@ -250,6 +250,16 @@ class ApiKey(PriorModel):
     synthetic: bool
 
 
+class Agent(PriorModel):
+    """An agent the keys are scoped to. Written by `prior keys create` when it is named."""
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    owner_name: str | None = None
+    owner_email: str | None = None
+    created_at: UtcDateTime
+
+
 class CaseWarning(PriorModel):
     """One stage's warning about one case. Append-only; reads union the stages."""
 

@@ -6,7 +6,8 @@ import base64
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
@@ -38,6 +39,7 @@ class Context:
     body: dict[str, Any]
     query: Mapping[str, str]
     started: float
+    headers: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def agent_id(self) -> str:
@@ -92,7 +94,14 @@ def _endpoint(store: Store, route: str, method: str, scope: str, handler: Handle
     if scope == "public":
 
         async def public(request: Request):
-            context = Context(store=store, key=None, body={}, query=request.query_params, started=time.perf_counter())
+            context = Context(
+                store=store,
+                key=None,
+                body={},
+                query=request.query_params,
+                started=time.perf_counter(),
+                headers=request.headers,
+            )
             return handler(context, **request.path_params)
 
         return public
@@ -156,7 +165,9 @@ def _context(store: Store, request: Request, scope: str, body: dict[str, Any], s
         raise PriorError("unauthorized", "missing or revoked key")
     if scope not in key.scopes and "admin" not in key.scopes:
         raise PriorError("forbidden_scope", f"{scope} scope is required")
-    return Context(store=store, key=key, body=body, query=request.query_params, started=started)
+    return Context(
+        store=store, key=key, body=body, query=request.query_params, started=started, headers=request.headers
+    )
 
 
 def _record_call(context: Context, request: Request, response: JSONResponse | StreamingResponse) -> None:
@@ -444,6 +455,21 @@ def sse_response(events: list[dict[str, Any]], headers: Mapping[str, str] | None
         media_type="text/event-stream",
         headers=merged,
     )
+
+
+def named_sse(
+    events: Iterable[tuple[str, Mapping[str, Any]]], headers: Mapping[str, str] | None = None
+) -> StreamingResponse:
+    """Server-sent events carrying a name per event, yielded as the producer advances."""
+
+    merged = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    merged.update(headers or {})
+
+    def lines():
+        for name, payload in events:
+            yield f"event: {name}\ndata: {json.dumps(payload, default=str)}\n\n"
+
+    return StreamingResponse(lines(), media_type="text/event-stream", headers=merged)
 
 
 def step(name: str, status: str, ms: float, detail: str) -> dict[str, Any]:

@@ -3,18 +3,30 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi.responses import JSONResponse
 
 from prior.core.errors import PriorError
+from prior.core.models import ApiKey, KeyCreator
 
 from prior.api.routes.common import Context, as_of, error, limit, page
 
 
+def _key_row(item: ApiKey) -> dict[str, Any]:
+    """A key row: the stored fields, the creator without nulls inside it, and when it last called."""
+    row = item.model_dump(mode="json", exclude={"created_by"})
+    row["created_by"] = None if item.created_by is None else item.created_by.model_dump(
+        mode="json", exclude_none=True
+    )
+    return row
+
+
 def list_keys(ctx: Context) -> JSONResponse:
     cutoff = as_of(ctx.query)
+    last_used = ctx.store.key_last_used(cutoff)
     rows = [
-        item.model_dump(mode="json")
+        _key_row(item.model_copy(update={"last_used_at": last_used.get(item.id)}))
         for item in ctx.store.list_keys(cutoff)
         if item.agent_id == ctx.agent_id
     ]
@@ -33,8 +45,9 @@ def create_key(ctx: Context) -> JSONResponse:
         agent_id=ctx.agent_id,
         synthetic=bool(body.get("synthetic", True)),
         now=datetime.now(timezone.utc),
+        created_by=KeyCreator(key_id=ctx.key.id, name=ctx.key.name),
     )
-    payload = created.model_dump(mode="json")
+    payload = _key_row(created)
     payload["token"] = secret
     return JSONResponse(payload, status_code=201)
 

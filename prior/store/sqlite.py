@@ -23,6 +23,7 @@ from prior.core.models import (
     EvalSummary,
     Execution,
     Heartbeat,
+    KeyCreator,
     Outcome,
     OutcomePending,
     RuleChange,
@@ -1107,6 +1108,7 @@ class Store:
         synthetic: bool,
         now: datetime,
         secret: str | None = None,
+        created_by: KeyCreator | None = None,
     ) -> tuple[ApiKey, str]:
         if env not in {"test", "live"}:
             raise PriorError("invalid_request", "env must be test or live", field="env")
@@ -1126,10 +1128,11 @@ class Store:
             created_at=clock,
             known_at=clock,
             synthetic=synthetic,
+            created_by=created_by,
         )
         self._conn.execute(
             "INSERT INTO api_keys (id, token_hash, known_at, payload) VALUES (?, ?, ?, ?)",
-            (key.id, digest, clock.isoformat(), key.model_dump_json()),
+            (key.id, digest, clock.isoformat(), key.model_dump_json(exclude_none=True)),
         )
         self._commit()
         return key, token
@@ -1184,6 +1187,15 @@ class Store:
                 key = key.model_copy(update={"revoked_at": as_utc(datetime.fromisoformat(revoked["known_at"]))})
             found.append(key)
         return tuple(found)
+
+    def key_last_used(self, as_of: datetime) -> dict[str, datetime]:
+        """The last call each key made, up to the cutoff: one grouped query, no payload decode."""
+        cutoff = as_utc(as_of)
+        rows = self._conn.execute(
+            "SELECT key_id, MAX(known_at) AS last FROM api_calls WHERE known_at <= ? GROUP BY key_id",
+            (cutoff.isoformat(),),
+        ).fetchall()
+        return {row["key_id"]: as_utc(datetime.fromisoformat(row["last"])) for row in rows}
 
     def write_heartbeat(self, beat: Heartbeat, *, now: datetime) -> Heartbeat:
         self._conn.execute(

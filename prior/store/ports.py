@@ -16,6 +16,7 @@ from prior.core.models import (
     EvalSummary,
     Execution,
     Heartbeat,
+    KeyCreator,
     Outcome,
     RuleChange,
     RuleVersion,
@@ -87,6 +88,7 @@ class CaseStore(Protocol):
         synthetic: bool,
         now: datetime,
         secret: str | None = None,
+        created_by: KeyCreator | None = None,
     ) -> tuple[ApiKey, str]: ...
 
     def authenticate(self, token: str) -> ApiKey | None: ...
@@ -94,6 +96,8 @@ class CaseStore(Protocol):
     def revoke_key(self, key_id: str, at: datetime) -> ApiKey: ...
 
     def list_keys(self, as_of: datetime) -> tuple[ApiKey, ...]: ...
+
+    def key_last_used(self, as_of: datetime) -> dict[str, datetime]: ...
 
     def key_count(self) -> int: ...
 

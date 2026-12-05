@@ -136,9 +136,10 @@ class Delta:
     low: float | None
     high: float | None
     n: int
+    days: int = 0
 
     def as_dict(self) -> dict[str, Any]:
-        return {"value": self.value, "low": self.low, "high": self.high, "n": self.n}
+        return {"value": self.value, "low": self.low, "high": self.high, "n": self.n, "days": self.days}
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +310,7 @@ def attempt(
     *,
     adopt_at: datetime,
     agent_id: str,
+    window: datetime | None = None,
     gate: Callable[..., ConsolidationResult] = consolidate,
     seed: int = SEED,
 ) -> Attempt:
@@ -332,7 +334,7 @@ def attempt(
         )
     for version in adopted:
         memory.record_rule(version)
-    decide_set(items, memory, since=at)
+    decide_set(items, memory, since=at, until=None if window is None else as_utc(window))
     end = max(memory.settled_by() or at, at) + timedelta(days=1)
     final = gate(memory, now=end, agent_id=agent_id)
     proposed = tuple(version for version in final.proposed if version.handle.endswith(LOOSE_SUFFIX))
@@ -401,7 +403,7 @@ def _need(found: Loosening) -> tuple[str, ...]:
         problems.append("the loosened rule admits no trade the parent refused")
     elif any(_realized(case) is None for case in found.admitted):
         problems.append("an admitted trade has no realized return")
-    if found.delta.n < 2 or found.delta.low is None:
+    if found.delta.n < 2:
         problems.append("the paired delta has no interval below two admitted trades")
     return tuple(problems)
 
@@ -414,10 +416,11 @@ def delta(admitted: Sequence[Case], *, seed: int = SEED) -> Delta:
     if not values:
         return Delta(None, None, None, 0)
     mean = sum(values) / len(values)
-    if len(values) < 2:
-        return Delta(mean, None, None, len(values))
+    days = len({as_utc(case.decided_at).date() for case, _, _ in pairs})
+    if len(values) < 2 or days < 2:
+        return Delta(mean, None, None, len(values), days)
     low, high = _bootstrap(pairs, seed=seed)
-    return Delta(mean, low, high, len(values))
+    return Delta(mean, low, high, len(values), days)
 
 
 def _bootstrap(pairs: Sequence[tuple[Case, float, float]], *, seed: int) -> tuple[float, float]:
@@ -516,20 +519,30 @@ def find(
     items: Sequence[ReplayItem],
     *,
     agent_id: str = DEFAULT_AGENT,
-    adopt_at: datetime | None = None,
+    cutoff: datetime | None = None,
     gate: Callable[..., ConsolidationResult] = consolidate,
     seed: int = SEED,
 ) -> tuple[Attempt, ...]:
-    """Every cutoff tried, in order, stopping at the first that supplies the whole sequence."""
+    """Every cutoff tried, in order, stopping at the first that supplies the whole sequence.
 
-    grid = (as_utc(adopt_at),) if adopt_at is not None else cutoffs(items)
+    With `cutoff` pinned the grid is that one cutoff and the forward window closes at the end of its
+    decision day, so the refusals read are one cohort.
+    """
+
+    if cutoff is not None:
+        at = as_utc(cutoff)
+        return (attempt(items, adopt_at=at, agent_id=agent_id, window=_day_end(at), gate=gate, seed=seed),)
     tried: list[Attempt] = []
-    for at in grid:
+    for at in cutoffs(items):
         made = attempt(items, adopt_at=at, agent_id=agent_id, gate=gate, seed=seed)
         tried.append(made)
         if made.held:
             break
     return tuple(tried)
+
+
+def _day_end(at: datetime) -> datetime:
+    return as_utc(at).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
 
 
 def as_dict(findings: Findings) -> dict[str, Any]:
@@ -545,6 +558,7 @@ def render(findings: Findings, *, limit: int = 5) -> str:
         f"set\t{findings.set_name}\tbuilt\t{format_utc(findings.built_at)}\tcases\t{findings.cases}",
         f"agent\t{findings.agent_id}",
         f"adopt at\t{format_utc(chosen.adopt_at)}\tcutoffs tried\t{len(findings.tried)}",
+        _window_line(found.refused),
         "legend\ttaking it % is the check-back's counterfactual for a skip, the return the trade would"
         " have made; skipped excess % is the gate's own statistic, that skip scored as holding nothing"
         " against the benchmark",
@@ -564,6 +578,7 @@ def render(findings: Findings, *, limit: int = 5) -> str:
             f"paired delta\t{_number(found.delta.value)}\tlow\t{_number(found.delta.low)}"
             f"\thigh\t{_number(found.delta.high)}\tn\t{found.delta.n}\tmetric\t{METRIC}"
         ),
+        *_interval_note(found.delta),
         _benchmark_line(found.admitted),
         *_taking_line("still refused", found.still),
         "",
@@ -584,6 +599,22 @@ def render(findings: Findings, *, limit: int = 5) -> str:
         lines.append(f"... {len(rows) - limit} more, pass --limit {len(rows)} or --json")
     lines.extend(["", f"attribution\t{ATTRIBUTION}"])
     return "\n".join(lines)
+
+
+def _window_line(cases: Sequence[Case]) -> str:
+    days = sorted({format_utc(case.decided_at)[:10] for case in cases})
+    shown = ", ".join(days[:3]) + (f", ... {len(days) - 3} more" if len(days) > 3 else "")
+    count = "decision day" if len(days) == 1 else "decision days"
+    return f"window\t{len(days)} {count} after the cutoff\t{shown}"
+
+
+def _interval_note(found: Delta) -> list[str]:
+    if found.low is not None or found.days >= 2:
+        return []
+    return [
+        f"note\t{found.n} admitted trades on {found.days} decision day, so the pair is bootstrapped over "
+        "one block and no interval is printed rather than a zero-width one"
+    ]
 
 
 def _taking_line(name: str, cases: Sequence[Case]) -> list[str]:
@@ -653,7 +684,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     tried = find(
         items,
         agent_id=args.agent,
-        adopt_at=None if args.adopt_at is None else parse_utc(args.adopt_at),
+        cutoff=None if args.cutoff is None else _instant(args.cutoff),
         seed=args.seed,
     )
     commit, branch = _provenance(Path(__file__).resolve().parents[2])
@@ -683,6 +714,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _instant(text: str) -> datetime:
+    """An ISO-8601 instant, or a bare date read as UTC midnight."""
+
+    try:
+        return parse_utc(text)
+    except ValueError:
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m scripts.demo.loosening",
@@ -690,7 +733,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dataset", type=Path, default=DEFAULT_SET, help="the frozen replay set to walk")
     parser.add_argument("--agent", default=DEFAULT_AGENT, help="the agent whose memory the run learns in")
-    parser.add_argument("--adopt-at", default=None, help="one cutoff to train at, ISO-8601; default tries the grid")
+    parser.add_argument(
+        "--cutoff",
+        default=None,
+        help="pin one cutoff, ISO-8601: adopt there and read only its decision day, one cohort; "
+        "default tries the Monday grid and reads every decision day after the cutoff it adopts at",
+    )
     parser.add_argument("--limit", type=int, default=5, help="admitted trades to print")
     parser.add_argument("--seed", type=int, default=SEED, help="bootstrap seed")
     parser.add_argument("--json", action="store_true", help="print every figure as JSON")

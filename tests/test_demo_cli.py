@@ -1,4 +1,4 @@
-"""`prior demo seed` and `prior demo reap` end to end, against a two-case replay set."""
+"""`prior demo seed`, `prior demo warm` and `prior demo reap` end to end, against a replay set."""
 
 from __future__ import annotations
 
@@ -10,11 +10,13 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 
 from evals.set import ReplayItem, ReplaySet, Source
 from prior.cli.main import main
 from prior.core.errors import PriorError
 from prior.core.models import Agent, CheckBackReading, Recalled
+from prior.demo.pool import Pool
 from prior.demo.sandbox import open_sandbox
 from prior.services.checkback import checkback_id
 from prior.store.sqlite import Store
@@ -34,15 +36,32 @@ def run(*args: str) -> tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
-def replay_set(path: Path) -> Path:
+def varied_facts(index: int) -> dict[str, float]:
+    """Facts that move from case to case, so the lite template has thresholds to draw."""
+    return {
+        "volume_usd": 5000.0 * (index + 1),
+        "market_cap_usd": 200000.0 * (index + 1),
+        "return_1h_pct": 0.5 * index - 3.0,
+        "return_24h_pct": index - 7.0,
+        "return_7d_pct": 2.0 * index - 25.0,
+        "sol_return_24h_pct": 0.25 * index - 2.0,
+        "price_usd": 1.0,
+    }
+
+
+def replay_set(
+    path: Path,
+    count: int = CASES,
+    facts: dict[str, float] | Callable[[int], dict[str, float]] | None = None,
+) -> Path:
     items = []
-    for index in range(CASES):
+    for index in range(count):
         when = DECIDED + timedelta(days=index)
         case_id = f"case_replay_{index}"
         decided = make_case(
             case_id,
             when,
-            facts=dict(FACTS),
+            facts=dict(facts(index) if callable(facts) else facts or FACTS),
             recalled=Recalled(trace_id=f"tr_{case_id}", cutoff=when),
         )
         due = when + timedelta(hours=24)
@@ -75,9 +94,9 @@ def replay_set(path: Path) -> Path:
         )
         items.append(ReplayItem(case=decided, execution=None, readings=(reading,), sources=sources))
     return ReplaySet(
-        name=f"Prior replay set, {CASES} cases, 1 Sep 2026 to 1 Nov 2026",
+        name=f"Prior replay set, {count} cases, 1 Sep 2026 to 1 Nov 2026",
         items=tuple(items),
-        built_at=DECIDED + timedelta(days=30),
+        built_at=DECIDED + timedelta(days=count + 5),
         attribution="Data by Coingecko API",
     ).write(path)
 
@@ -174,6 +193,65 @@ class DemoCliTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 2)
         self.assertIn("--db", err.getvalue())
         self.assertFalse(named.exists())
+
+    def test_demo_warm_keeps_a_ready_pool(self) -> None:
+        code, _, err = self.seed()
+        self.assertEqual(code, 0, err)
+        code, out, err = run("demo", "warm", "--db", self.db, "--pool", "2", "--json")
+        self.assertEqual(code, 0, err)
+        first = json.loads(out)
+        self.assertEqual(first["agent"], "ag_demo")
+        self.assertEqual(first["ready"], 2)
+        self.assertEqual(first["built"], 2)
+
+        code, out, err = run("demo", "warm", "--db", self.db, "--pool", "2", "--json")
+        self.assertEqual(code, 0, err)
+        second = json.loads(out)
+        self.assertEqual(second["ready"], 2)
+        self.assertEqual(second["built"], 0)
+
+        pool = Pool(f"{self.db}.pool.db")
+        self.addCleanup(pool.close)
+        self.assertEqual(pool.counts(), {"ready": 2})
+
+    def test_demo_warm_wants_a_seeded_agent(self) -> None:
+        code, _, err = run("demo", "warm", "--db", self.db, "--pool", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("prior demo seed", err)
+
+    def test_demo_seed_lite_writes_a_smaller_book(self) -> None:
+        data = replay_set(Path(self.tmp.name) / "lite-dataset.json", count=60, facts=varied_facts)
+        code, out, err = run(
+            "demo",
+            "seed",
+            "--db",
+            self.db,
+            "--dataset",
+            str(data),
+            "--fixture",
+            str(self.fixture),
+            "--template",
+            "lite",
+            "--now",
+            "2026-12-05T00:00:00Z",
+            "--json",
+        )
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["template"], "lite")
+        self.assertEqual(report["replay_cases"], 48)
+        self.assertEqual(len(report["rules"]), 12)
+
+        store = Store(self.db)
+        self.addCleanup(store.close)
+        rules = [rule for rule in store.memory_versions(SEEDED_AT) if rule.agent_id == "ag_demo"]
+        self.assertEqual(len(rules), 12)
+        statuses = [rule.status for rule in rules]
+        self.assertEqual(statuses.count("current"), 10)
+        self.assertEqual(statuses.count("proposed"), 2)
+        for rule in rules:
+            self.assertTrue(rule.evidence)
+            self.assertTrue(rule.text.startswith(("Skip a token whose", "Halve the size when")), rule.text)
 
     def test_demo_reap_revokes_expired_guest_keys(self) -> None:
         store = Store(self.db)

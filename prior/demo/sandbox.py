@@ -45,8 +45,79 @@ class CloneReport:
     evals: int
 
 
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """A guest agent that already holds its clone and has no key yet: what the pool builds."""
+
+    agent_id: str
+    cases: int
+    rules: int
+    evals: int
+
+
 def guest_agent_id() -> str:
     return f"{GUEST_PREFIX}{secrets.token_hex(6)}"
+
+
+def prepare_sandbox(
+    store: Store,
+    *,
+    base_agent_id: str,
+    now: datetime,
+    agent_id: str | None = None,
+) -> Prepared:
+    """Clone `base_agent_id` onto a guest agent and mint nothing.
+
+    The pool builds these ahead of time, so a guest's first paint only pays for a claim.
+    """
+    base = store.agent(base_agent_id)
+    if base is None:
+        raise PriorError("not_found", f"no agent {base_agent_id}", field="agent_id")
+    clock = as_utc(now)
+    guest_id = agent_id or guest_agent_id()
+    store.record_agent(
+        Agent(id=guest_id, name=f"Guest sandbox of {base.name}", created_at=clock, account_id=base.account_id)
+    )
+    cloned = clone_agent(store, base_agent_id=base_agent_id, guest_id=guest_id, now=clock)
+    return Prepared(agent_id=guest_id, cases=cloned.cases, rules=cloned.rules, evals=cloned.evals)
+
+
+def mint_guest_key(
+    store: Store,
+    *,
+    agent_id: str,
+    now: datetime,
+    ttl_seconds: int = SANDBOX_TTL_SECONDS,
+    created_by: KeyCreator | None = None,
+    cases: int = 0,
+    rules: int = 0,
+    evals: int = 0,
+) -> Sandbox:
+    """Give a prepared guest agent the key it sees the console through."""
+    clock = as_utc(now)
+    if store.agent(agent_id) is None:
+        raise PriorError("not_found", f"no agent {agent_id}", field="agent_id")
+    expires_at = clock + timedelta(seconds=ttl_seconds)
+    key, token = store.issue_key(
+        name=GUEST_KEY_NAME,
+        env="live",
+        scopes=GUEST_SCOPES,
+        agent_id=agent_id,
+        synthetic=False,
+        now=clock,
+        created_by=created_by,
+        kind="guest",
+        expires_at=expires_at,
+    )
+    return Sandbox(
+        agent_id=agent_id,
+        key_id=key.id,
+        token=token,
+        expires_at=expires_at,
+        cases=cases,
+        rules=rules,
+        evals=evals,
+    )
 
 
 def open_sandbox(
@@ -58,35 +129,16 @@ def open_sandbox(
     created_by: KeyCreator | None = None,
 ) -> Sandbox:
     """Clone `base_agent_id` into a fresh guest agent and mint its key."""
-    base = store.agent(base_agent_id)
-    if base is None:
-        raise PriorError("not_found", f"no agent {base_agent_id}", field="agent_id")
-    clock = as_utc(now)
-    guest_id = guest_agent_id()
-    store.record_agent(
-        Agent(id=guest_id, name=f"Guest sandbox of {base.name}", created_at=clock, account_id=base.account_id)
-    )
-    cloned = clone_agent(store, base_agent_id=base_agent_id, guest_id=guest_id, now=clock)
-    expires_at = clock + timedelta(seconds=ttl_seconds)
-    key, token = store.issue_key(
-        name=GUEST_KEY_NAME,
-        env="live",
-        scopes=GUEST_SCOPES,
-        agent_id=guest_id,
-        synthetic=False,
-        now=clock,
+    prepared = prepare_sandbox(store, base_agent_id=base_agent_id, now=now)
+    return mint_guest_key(
+        store,
+        agent_id=prepared.agent_id,
+        now=now,
+        ttl_seconds=ttl_seconds,
         created_by=created_by,
-        kind="guest",
-        expires_at=expires_at,
-    )
-    return Sandbox(
-        agent_id=guest_id,
-        key_id=key.id,
-        token=token,
-        expires_at=expires_at,
-        cases=cloned.cases,
-        rules=cloned.rules,
-        evals=cloned.evals,
+        cases=prepared.cases,
+        rules=prepared.rules,
+        evals=prepared.evals,
     )
 
 

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from prior.api.app import create_app
 from prior.core.models import Agent, EvalSummary
+from prior.demo.pool import pool_for, wait_until_built
 from prior.demo.sandbox import reap
 from prior.demo.seed import DEMO_AGENT
 from prior.store.sqlite import Store
@@ -32,6 +33,7 @@ class GuestSandboxTests(unittest.TestCase):
         self.store = Store(Path(self.dir.name) / "guest.db")
         self.clock = [CLOCK_START]
         self.client = TestClient(create_app(self.store, clock=lambda: self.clock[0]))
+        self.addCleanup(self._finish_builds)
         self.now = datetime.now(timezone.utc).replace(microsecond=0)
         self._seed_demo()
         _, self.provision_secret = self.store.issue_key(
@@ -97,8 +99,17 @@ class GuestSandboxTests(unittest.TestCase):
 
     def _sandbox(self) -> dict[str, Any]:
         response = self.client.post("/v1/provision/guest-sandbox", headers=self.provision, json={})
+        if response.status_code == 202:
+            agent_id = response.json()["agent_id"]
+            wait_until_built(self.store, agent_id=agent_id)
+            response = self.client.get(f"/v1/provision/guest-sandbox/{agent_id}", headers=self.provision)
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
+
+    def _finish_builds(self) -> None:
+        pool = pool_for(self.store)
+        for agent_id in pool.building():
+            wait_until_built(self.store, agent_id=agent_id)
 
     def _guest(self, sandbox: dict[str, Any]) -> dict[str, str]:
         return {"Authorization": f"Bearer {sandbox['token']}"}

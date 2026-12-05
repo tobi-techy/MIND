@@ -8,7 +8,7 @@ are marked synthetic because no gate measured them.
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,30 @@ DEMO_AGENT = "ag_demo"
 DEMO_NAME = "Prior demo"
 DEMO_DATASET = Path("evals/dataset.json")
 DEMO_FIXTURE = Path("scripts/demo/fixtures/memecoin-bb84.json")
+
+TEMPLATES = ("full", "lite")
+DEMO_LITE_CASES = 48
+LITE_RULES = 12
+LITE_CURRENT = 10
+
+# The facts the lite template writes rules over, and the side of the line each one guards.
+_LITE_FACTS: tuple[tuple[str, str], ...] = (
+    ("volume_usd", "<"),
+    ("market_cap_usd", "<"),
+    ("return_7d_pct", "<="),
+    ("return_24h_pct", "<="),
+    ("sol_return_24h_pct", "<="),
+    ("return_1h_pct", "<="),
+)
+_LITE_LABELS = {
+    "volume_usd": "24h volume in dollars",
+    "market_cap_usd": "market cap in dollars",
+    "return_7d_pct": "7-day return, in percent",
+    "return_24h_pct": "24-hour return, in percent",
+    "sol_return_24h_pct": "SOL's 24-hour return, in percent",
+    "return_1h_pct": "1-hour return, in percent",
+}
+_LITE_RANKS = (0.1, 0.25, 0.5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +95,7 @@ class SeedReport:
     rules: tuple[str, ...]
     eval_id: str
     eval_cases: int
+    template: str = "full"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +107,7 @@ class SeedReport:
             "rules": list(self.rules),
             "eval_id": self.eval_id,
             "eval_cases": self.eval_cases,
+            "template": self.template,
         }
 
 
@@ -92,9 +118,14 @@ def seed(
     now: datetime | None = None,
     dataset: str | Path = DEMO_DATASET,
     fixture: str | Path = DEMO_FIXTURE,
+    template: str = "full",
 ) -> SeedReport:
     """Write the demo agent into `store`. Refuses an agent that already holds cases."""
 
+    if template not in TEMPLATES:
+        raise PriorError(
+            "invalid_request", f"template must be one of {', '.join(TEMPLATES)}", field="template"
+        )
     clock = as_utc(now or datetime.now(timezone.utc))
     held = [case for case in store.cases(clock) if case.agent_id == agent]
     if held:
@@ -105,13 +136,15 @@ def seed(
         )
     store.record_agent(Agent(id=agent, name=DEMO_NAME, created_at=clock))
     replay = _replay_cases(Path(dataset))
+    if template == "lite":
+        replay = replay[-DEMO_LITE_CASES:]
     recorded = _recorded_cases(Path(fixture))
     outcomes = 0
     for case, readings in replay:
         outcomes += _write_replay_case(store, case, readings, agent=agent)
     for case in recorded:
         store.record_case(case.model_copy(update={"agent_id": agent}))
-    rules = _write_rules(store, agent=agent, clock=clock)
+    rules = _write_rules(store, agent=agent, clock=clock, template=template)
     report = walk_forward(store, now=clock, agent_id=agent)
     cases = tuple(
         case for case in store.cases(clock) if case.agent_id == agent
@@ -130,6 +163,7 @@ def seed(
         rules=tuple(rules),
         eval_id=report.id,
         eval_cases=report.cases or 0,
+        template=template,
     )
 
 
@@ -202,11 +236,12 @@ def _write_replay_case(store: Store, case: Case, readings: tuple[Any, ...], *, a
     return 1
 
 
-def _write_rules(store: Store, *, agent: str, clock: datetime) -> list[str]:
+def _write_rules(store: Store, *, agent: str, clock: datetime, template: str = "full") -> list[str]:
     """The demo rules, each citing the seeded cases its condition actually matches."""
     cases = tuple(case for case in store.cases(clock) if case.agent_id == agent)
+    chosen = _lite_rules(cases) if template == "lite" else DEMO_RULES
     written: list[str] = []
-    for rule in DEMO_RULES:
+    for rule in chosen:
         evidence = tuple(
             case.id for case in cases if matches(rule.condition, case.snapshot.facts, case.decided_at)
         )
@@ -235,3 +270,65 @@ def _write_rules(store: Store, *, agent: str, clock: datetime) -> list[str]:
         )
         written.append(f"{rule.handle} ({rule.status}, {len(evidence)} evidence)")
     return written
+
+
+def _lite_rules(cases: tuple[Case, ...]) -> tuple[DemoRule, ...]:
+    """Rules drawn from the lite book's own facts: one per threshold a real share of it crosses.
+
+    Nothing here is invented: each threshold is a value one of the seeded cases carries, each
+    rule cites the cases it matches, and its text says how many of them it covers. The rules
+    with the most evidence are current and the weakest few stay proposed.
+    """
+    total = len(cases)
+    found: dict[str, tuple[int, DemoRule]] = {}
+    for fact, op in _LITE_FACTS:
+        values = sorted(
+            value
+            for case in cases
+            for value in (case.snapshot.facts.get(fact),)
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        )
+        if len(values) < 4:
+            continue
+        for rank in _LITE_RANKS:
+            value = _rounded(values[min(len(values) - 1, int(rank * len(values)))])
+            condition = {"all": [{"fact": fact, "op": op, "value": value}]}
+            matched = sum(1 for case in cases if matches(condition, case.snapshot.facts, case.decided_at))
+            if matched < 2 or matched * 10 < total:
+                continue
+            handle = _lite_handle(fact, op, value)
+            found[handle] = (
+                matched,
+                DemoRule(
+                    handle=handle,
+                    status="current",
+                    condition=condition,
+                    effect=RuleEffect(type="skip") if op == "<" else RuleEffect(type="size_multiplier", value=0.5),
+                    text=_lite_text(fact, op, value, matched, total),
+                ),
+            )
+    ranked = sorted(found.items(), key=lambda item: (-item[1][0], item[0]))[:LITE_RULES]
+    return tuple(
+        replace(rule, status="current" if index < LITE_CURRENT else "proposed")
+        for index, (_handle, (_count, rule)) in enumerate(ranked)
+    )
+
+
+def _lite_handle(fact: str, op: str, value: float) -> str:
+    return f"R-{fact}-{'lt' if op == '<' else 'le'}-{_number(value).replace(',', '').replace('.', '_')}"
+
+
+def _lite_text(fact: str, op: str, value: float, matched: int, total: int) -> str:
+    label = _LITE_LABELS[fact]
+    number = _number(value)
+    if op == "<":
+        return f"Skip a token whose {label} is under {number}: {matched} of {total} demo cases sit below that line."
+    return f"Halve the size when {label} is {number} or lower: {matched} of {total} demo cases sit at or below that line."
+
+
+def _rounded(value: float) -> float:
+    return float(f"{value:.6g}")
+
+
+def _number(value: float) -> str:
+    return f"{value:,.2f}".rstrip("0").rstrip(".")

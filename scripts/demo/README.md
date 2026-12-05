@@ -190,3 +190,47 @@ honesty = leak(path)             # no knowledge from after a decision's cutoff
 
 A replay violation or a leak violation is a defect, reported with the case id and
 the exact violation text.
+
+## The moments
+
+`scripts/demo/find_moments.py` lists the cases the video is about: the instants
+where Prior said skip, the baseline took the trade, and that take settled in the
+red, plus any skip rule the store has since loosened. Each row carries the market,
+the instant, the refuser when a store names one, the evidence ids behind it, and
+what the take lost, worst loss first.
+
+```sh
+python -m scripts.demo.find_moments                       # live store, then the replay set
+python -m scripts.demo.find_moments --json --limit 200    # every moment, machine readable
+python -m scripts.demo.find_moments --no-replay           # live only
+```
+
+The live half pairs the two arms on one instant of one market, keyed by agent,
+kind, `instrument.market_id or mint`, and `decided_at`. A pair counts only when the
+`prior` case is a skip and the `no_memory` case is a take (`buy`, `bet_yes`,
+`open_long`) whose settlement lost: `loss` or `rug`, or a bet the resolution went
+against.
+
+A store where both arms skipped is reported with its pairing counts and no moment.
+That is not an empty result: it is what a store looks like before the first split
+settles, and the live copy read on 5 December 2026 paired 144 instants at which both
+arms made the identical call, so no moment existed until a split settled.
+
+The replay half reads the shipped `evals/report.json` and looks each change up in
+the frozen replay store, so a skip-loss moment can be shown before the live store
+has settled one. A change counts as a skip only when the two arms' `skip_count`
+gap equals the number of changes; otherwise the finder prints why it refused and
+counts nothing. The replay header names the report it read and that report's own
+`built_at`.
+
+The refuser ladder is: the settlement's stored `attribution.refused_by` and
+`refusal_evidence`, then the per-case `refused_by` and its evidence on the report's
+change, then `prior.services.checkback.refusal_at` when that service exports it, and
+otherwise `not recorded at decision time` with the reason printed. Nothing is
+invented to fill the column.
+
+A loosened skip is a rule version whose handle ends `-loose`, cited by its
+`rule:<parent handle>` name and the missed `runner_missed` case ids in its evidence.
+
+Prices and returns in a row come from the store that row was read from, under
+"Data by Coingecko API".

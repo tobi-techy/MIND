@@ -326,12 +326,7 @@ def attempt(
         if not version.handle.endswith(LOOSE_SUFFIX)
     )
     if not adopted:
-        return Attempt(
-            at,
-            (),
-            None,
-            ("the gate accepted no rule at this cutoff, so no rule refused a trade and none can loosen",),
-        )
+        return Attempt(at, (), None, (_no_rule(trained),))
     for version in adopted:
         memory.record_rule(version)
     decide_set(items, memory, since=at, until=None if window is None else as_utc(window))
@@ -344,14 +339,22 @@ def attempt(
     return Attempt(at, adopted, found, problems)
 
 
+def _no_rule(result: ConsolidationResult) -> str:
+    """Why the gate accepted nothing here, in its own words for each candidate it screened."""
+
+    head = "the gate accepted no rule at this cutoff, so no rule refused a trade and none can loosen"
+    reasons = [f"{screen.handle} rejected: {', '.join(screen.rejected)}" for screen in result.screened if screen.rejected]
+    return f"{head}; {len(result.screened)} candidates screened: " + "; ".join(reasons) if reasons else head
+
+
 def _why_not(result: ConsolidationResult) -> str:
     for screen in result.screened:
         if screen.handle.endswith(LOOSE_SUFFIX):
             rejected = ", ".join(screen.rejected) or "no reason recorded"
             return f"the gate refused the loosening: {rejected}"
     return (
-        "the gate proposed no loosening: no current skip rule refused more trades that would have "
-        "won than it saved"
+        f"the gate proposed no loosening among {len(result.screened)} candidates screened: no current skip "
+        "rule refused more trades that would have won than it saved"
     )
 
 

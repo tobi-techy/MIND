@@ -8,12 +8,13 @@ import secrets
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from prior.core.errors import PriorError
 from prior.core.models import (
+    Account,
     Agent,
     ApiKey,
     Case,
@@ -58,6 +59,9 @@ def _closed_rules(
         status = "revoked" if "revoked" in kinds else "paused" if "paused" in kinds else "replaced"
         closed.append(rule.model_copy(update={"valid_to": earliest.at, "status": status}))
     return tuple(closed)
+
+_TOKEN_PREFIX = {"session": "pr_ses_", "service": "pr_svc_"}
+_ACCEPTED_PREFIXES = ("pr_live_", "pr_test_", "pr_ses_", "pr_svc_")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases (
@@ -126,6 +130,15 @@ CREATE TABLE IF NOT EXISTS agents (
     name TEXT NOT NULL,
     owner_name TEXT,
     owner_email TEXT,
+    created_at TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    account_id TEXT
+);
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    external_id TEXT NOT NULL UNIQUE,
+    email TEXT,
+    name TEXT,
     created_at TEXT NOT NULL,
     payload TEXT NOT NULL
 );
@@ -205,6 +218,7 @@ CREATE INDEX IF NOT EXISTS calls_agent ON api_calls(agent_id, known_at);
 CREATE INDEX IF NOT EXISTS calls_key ON api_calls(key_id, known_at);
 CREATE INDEX IF NOT EXISTS rule_changes_version ON rule_changes(rule_version_id);
 CREATE INDEX IF NOT EXISTS recall_traces_case ON recall_traces(case_id, known_at);
+CREATE INDEX IF NOT EXISTS agents_account ON agents(account_id);
 """
 
 _APPEND_ONLY = (
@@ -377,15 +391,19 @@ class Store:
         """Give a store written before `cases.agent_id` the column, backfilled from the payload.
 
         The rows are append-only, so the update trigger is lifted for the backfill alone and
-        reinstated by the trigger loop that follows.
+        reinstated by the trigger loop that follows. `agents.account_id` is a plain column
+        add: agent rows are rewritten on upsert, so nothing is backfilled.
         """
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(cases)")}
-        if "agent_id" in columns:
-            return
-        self._conn.execute("DROP TRIGGER IF EXISTS cases_no_update")
-        self._conn.execute("ALTER TABLE cases ADD COLUMN agent_id TEXT")
-        self._conn.execute("UPDATE cases SET agent_id = json_extract(payload, '$.agent_id')")
-        self._conn.commit()
+        if "agent_id" not in columns:
+            self._conn.execute("DROP TRIGGER IF EXISTS cases_no_update")
+            self._conn.execute("ALTER TABLE cases ADD COLUMN agent_id TEXT")
+            self._conn.execute("UPDATE cases SET agent_id = json_extract(payload, '$.agent_id')")
+            self._conn.commit()
+        agent_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(agents)")}
+        if "account_id" not in agent_columns:
+            self._conn.execute("ALTER TABLE agents ADD COLUMN account_id TEXT")
+            self._conn.commit()
 
     def visible_at(self, t: datetime) -> VisibleAt:
         """The store at one cutoff. Rows decode once per store version; the partition is per cutoff."""
@@ -1089,12 +1107,13 @@ class Store:
                 "owner_name": agent.owner_name or held.owner_name,
                 "owner_email": agent.owner_email or held.owner_email,
                 "created_at": held.created_at,
+                "account_id": agent.account_id or held.account_id,
             }
         )
         self._conn.execute(
             """
-            INSERT OR REPLACE INTO agents (id, name, owner_name, owner_email, created_at, payload)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO agents (id, name, owner_name, owner_email, created_at, account_id, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 stored.id,
@@ -1102,6 +1121,7 @@ class Store:
                 stored.owner_name,
                 stored.owner_email,
                 stored.created_at.isoformat(),
+                stored.account_id,
                 stored.model_dump_json(exclude_none=True),
             ),
         )
@@ -1111,6 +1131,73 @@ class Store:
     def agent(self, agent_id: str) -> Agent | None:
         row = self._conn.execute("SELECT payload FROM agents WHERE id = ?", (agent_id,)).fetchone()
         return None if row is None else Agent.model_validate_json(row["payload"])
+
+    def upsert_account(
+        self,
+        *,
+        external_id: str,
+        email: str | None,
+        name: str | None,
+        now: datetime,
+    ) -> Account:
+        """One account per external id. Naming it again updates the profile it carries and keeps its id."""
+        held = self.account_by_external_id(external_id)
+        clock = as_utc(now)
+        if held is None:
+            account = Account(
+                id=f"acct_{uuid4().hex}",
+                external_id=external_id,
+                email=email,
+                name=name,
+                created_at=clock,
+            )
+            self._conn.execute(
+                """
+                INSERT INTO accounts (id, external_id, email, name, created_at, payload)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    account.id,
+                    account.external_id,
+                    account.email,
+                    account.name,
+                    account.created_at.isoformat(),
+                    account.model_dump_json(exclude_none=True),
+                ),
+            )
+        else:
+            account = held.model_copy(
+                update={
+                    "email": email or held.email,
+                    "name": name or held.name,
+                }
+            )
+            self._conn.execute(
+                "UPDATE accounts SET email = ?, name = ?, payload = ? WHERE id = ?",
+                (
+                    account.email,
+                    account.name,
+                    account.model_dump_json(exclude_none=True),
+                    account.id,
+                ),
+            )
+        self._commit()
+        return account
+
+    def account(self, account_id: str) -> Account | None:
+        row = self._conn.execute("SELECT payload FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        return None if row is None else Account.model_validate_json(row["payload"])
+
+    def account_by_external_id(self, external_id: str) -> Account | None:
+        row = self._conn.execute("SELECT payload FROM accounts WHERE external_id = ?", (external_id,)).fetchone()
+        return None if row is None else Account.model_validate_json(row["payload"])
+
+    def agents_for_account(self, account_id: str) -> tuple[Agent, ...]:
+        rows = self._conn.execute(
+            "SELECT payload FROM agents WHERE account_id = ? ORDER BY created_at, id",
+            (account_id,),
+        ).fetchall()
+        return tuple(Agent.model_validate_json(row["payload"]) for row in rows)
 
     def agent_case_stats(self, agent_id: str) -> tuple[int, datetime | None, datetime | None]:
         """One aggregate: how many cases the agent has, and the span of their decisions."""
@@ -1152,19 +1239,26 @@ class Store:
         name: str,
         env: str,
         scopes: tuple[str, ...],
-        agent_id: str,
+        agent_id: str | None,
         synthetic: bool,
         now: datetime,
         secret: str | None = None,
         created_by: KeyCreator | None = None,
+        kind: str | None = None,
+        expires_at: datetime | None = None,
     ) -> tuple[ApiKey, str]:
         if env not in {"test", "live"}:
             raise PriorError("invalid_request", "env must be test or live", field="env")
-        allowed = {"record", "recall", "read", "admin"}
+        if kind is not None and kind not in {"user", "session", "service", "bootstrap"}:
+            raise PriorError("invalid_request", "kind must be user, session, service, or bootstrap", field="kind")
+        allowed = {"record", "recall", "read", "admin", "provision"}
         if not scopes or any(scope not in allowed for scope in scopes):
-            raise PriorError("invalid_request", "scopes must be record, recall, read, or admin", field="scopes")
+            raise PriorError(
+                "invalid_request", "scopes must be record, recall, read, admin, or provision", field="scopes"
+            )
         clock = as_utc(now)
-        token = secret if secret is not None else f"pr_{env}_" + secrets.token_urlsafe(32)
+        prefix = _TOKEN_PREFIX.get(kind or "user", f"pr_{env}_")
+        token = secret if secret is not None else prefix + secrets.token_urlsafe(32)
         digest = hashlib.sha256(token.encode()).hexdigest()
         key = ApiKey(
             id=f"key_{uuid4().hex}",
@@ -1177,6 +1271,8 @@ class Store:
             known_at=clock,
             synthetic=synthetic,
             created_by=created_by,
+            kind=kind,  # type: ignore[arg-type]
+            expires_at=None if expires_at is None else as_utc(expires_at),
         )
         self._conn.execute(
             "INSERT INTO api_keys (id, token_hash, known_at, payload) VALUES (?, ?, ?, ?)",
@@ -1185,8 +1281,8 @@ class Store:
         self._commit()
         return key, token
 
-    def authenticate(self, token: str) -> ApiKey | None:
-        if not token.startswith(("pr_live_", "pr_test_")):
+    def authenticate(self, token: str, *, now: datetime | None = None) -> ApiKey | None:
+        if not token.startswith(_ACCEPTED_PREFIXES):
             return None
         digest = hashlib.sha256(token.encode()).hexdigest()
         row = self._conn.execute(
@@ -1196,6 +1292,9 @@ class Store:
         if row is None:
             return None
         key = ApiKey.model_validate_json(row["payload"])
+        clock = as_utc(now or datetime.now(timezone.utc))
+        if key.expires_at is not None and key.expires_at <= clock:
+            return None
         revoked = self._conn.execute(
             "SELECT known_at FROM api_key_revocations WHERE key_id = ?",
             (key.id,),
@@ -1203,6 +1302,10 @@ class Store:
         if revoked is None:
             return key
         return key.model_copy(update={"revoked_at": as_utc(datetime.fromisoformat(revoked["known_at"]))})
+
+    def key(self, key_id: str) -> ApiKey | None:
+        row = self._conn.execute("SELECT payload FROM api_keys WHERE id = ?", (key_id,)).fetchone()
+        return None if row is None else ApiKey.model_validate_json(row["payload"])
 
     def revoke_key(self, key_id: str, at: datetime) -> ApiKey:
         row = self._conn.execute("SELECT payload FROM api_keys WHERE id = ?", (key_id,)).fetchone()
@@ -1266,12 +1369,15 @@ class Store:
         self,
         *,
         key_id: str,
-        agent_id: str,
+        agent_id: str | None,
         method: str,
         path: str,
         status: int,
         now: datetime,
-    ) -> ApiCall:
+    ) -> ApiCall | None:
+        """Attribute one call to one agent. A service key has no agent, so its calls are not attributed."""
+        if agent_id is None:
+            return None
         clock = as_utc(now)
         call = ApiCall(
             id=f"call_{uuid4().hex}",

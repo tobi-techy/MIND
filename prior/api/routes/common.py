@@ -56,7 +56,7 @@ class Context:
     headers: Mapping[str, str] = field(default_factory=dict)
 
     @property
-    def agent_id(self) -> str:
+    def agent_id(self) -> str | None:
         return self.key.agent_id
 
 
@@ -70,6 +70,7 @@ def include_routes(app) -> None:
         keys,
         memory,
         overview,
+        provision,
         recall,
         rules,
         subjects,
@@ -91,6 +92,7 @@ def include_routes(app) -> None:
         recall,
         keys,
         evals,
+        provision,
     )
     for module in modules:
         for path, method, scope, handler in module.ROUTES:
@@ -177,11 +179,18 @@ def _context(store: Store, request: Request, scope: str, body: dict[str, Any], s
         key = store.authenticate(header.split(" ", 1)[1].strip())
     if key is None or key.revoked_at is not None:
         raise PriorError("unauthorized", "missing or revoked key")
-    if scope not in key.scopes and "admin" not in key.scopes:
+    if not _allows(key.scopes, scope):
         raise PriorError("forbidden_scope", f"{scope} scope is required")
     return Context(
         store=store, key=key, body=body, query=request.query_params, started=started, headers=request.headers
     )
+
+
+def _allows(scopes: tuple[str, ...], scope: str) -> bool:
+    """Admin covers every agent route; provision is service-only and is never implied by admin."""
+    if scope == "provision":
+        return "provision" in scopes
+    return scope in scopes or "admin" in scopes
 
 
 def _record_call(context: Context, request: Request, response: JSONResponse | StreamingResponse) -> None:

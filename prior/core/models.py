@@ -308,6 +308,9 @@ class KeyCreator(PriorModel):
         return self
 
 
+KeyKind = Literal["user", "session", "service", "bootstrap"]
+
+
 class ApiKey(PriorModel):
     """Public key row. The secret and its hash are not fields."""
 
@@ -315,14 +318,21 @@ class ApiKey(PriorModel):
     name: str
     prefix: str = Field(min_length=1)
     env: Literal["test", "live"]
-    scopes: tuple[Literal["record", "recall", "read", "admin"], ...]
-    agent_id: str = Field(min_length=1)
+    scopes: tuple[Literal["record", "recall", "read", "admin", "provision"], ...]
+    agent_id: str | None = Field(default=None, min_length=1)
     created_at: UtcDateTime
     known_at: UtcDateTime
     revoked_at: UtcDateTime | None = None
     synthetic: bool
     created_by: KeyCreator | None = None
     last_used_at: UtcDateTime | None = None
+    kind: KeyKind | None = None
+    expires_at: UtcDateTime | None = None
+
+    @property
+    def key_kind(self) -> str:
+        """A key written before kinds existed is a user key."""
+        return self.kind or "user"
 
 
 class Agent(PriorModel):
@@ -332,6 +342,17 @@ class Agent(PriorModel):
     name: str = Field(min_length=1)
     owner_name: str | None = None
     owner_email: str | None = None
+    created_at: UtcDateTime
+    account_id: str | None = None
+
+
+class Account(PriorModel):
+    """A console user. `external_id` is the console's user id and the upsert key."""
+
+    id: str = Field(min_length=1)
+    external_id: str = Field(min_length=1)
+    email: str | None = None
+    name: str | None = None
     created_at: UtcDateTime
 
 

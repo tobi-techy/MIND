@@ -31,9 +31,13 @@ from prior.services.checkback import checkback_id
 ATTRIBUTION = "Data by Coingecko API"
 JUPITER_EVENTS = (
     "https://api.jup.ag/prediction/v1/events"
-    "?status=resolved&category=crypto&limit=50&start={start}&end={end}"
+    "?status=resolved&category={category}&limit=50&start={start}&end={end}"
 )
-POLYMARKET_HISTORY = "https://clob.polymarket.com/prices-history?market={token}&interval=max&fidelity=60"
+PREDICTION_CATEGORIES = ("crypto",)
+POLYMARKET_HISTORY = (
+    "https://clob.polymarket.com/prices-history"
+    "?market={token}&startTs={start}&endTs={end}&fidelity=60"
+)
 POLYMARKET_EVENT = "https://polymarket.com/event/{slug}"
 COINGECKO_MARKETS = (
     "https://api.coingecko.com/api/v3/coins/markets"
@@ -54,6 +58,7 @@ GRID_START = date(2026, 9, 7)
 GRID_WEEKS = 13
 ENTRY_TOLERANCE = timedelta(hours=1)
 READ_TOLERANCE = timedelta(hours=2)
+MAX_PAGES = 512
 MIN_HISTORY_POINTS = 8
 HISTORY_DAYS = 7
 PREDICTION_HORIZON = "resolution"
@@ -143,13 +148,19 @@ class Cache:
         raise BuildError(f"{url} did not answer after {MAX_TRIES} tries")
 
 
-def prediction_items(cache: Cache, *, limit: int | None = None) -> tuple[list[ReplayItem], list[str]]:
+def prediction_items(
+    cache: Cache,
+    *,
+    categories: Sequence[str] = PREDICTION_CATEGORIES,
+    window: tuple[datetime, datetime] = (WINDOW_LO, WINDOW_HI),
+    limit: int | None = None,
+) -> tuple[list[ReplayItem], list[str]]:
     """One case per resolved Jupiter Predict market that had a tradable price 24h before it resolved."""
 
-    events, pages = _events(cache)
+    events, pages = _events(cache, categories)
     items: list[ReplayItem] = []
     dropped: dict[str, int] = {}
-    for event, market in _resolved_markets(events):
+    for category, event, market in _resolved_markets(events, window_lo=window[0], window_hi=window[1]):
         resolve_at = _epoch(market["resolveAt"])
         decided_at = resolve_at - timedelta(hours=24)
         if market["openTime"] and _epoch(market["openTime"]) > decided_at:
@@ -159,7 +170,7 @@ def prediction_items(cache: Cache, *, limit: int | None = None) -> tuple[list[Re
         if not tokens:
             dropped["no_clob_token"] = dropped.get("no_clob_token", 0) + 1
             continue
-        history = _history(cache, tokens[0])
+        history = _history(cache, tokens[0], decided_at)
         points = _points(history)
         entry = _at_or_before(points, decided_at, ENTRY_TOLERANCE)
         dense = _between(points, decided_at - timedelta(days=HISTORY_DAYS), decided_at)
@@ -170,14 +181,38 @@ def prediction_items(cache: Cache, *, limit: int | None = None) -> tuple[list[Re
         if not 0.0 < probability < 1.0:
             dropped["price_outside_contract"] = dropped.get("price_outside_contract", 0) + 1
             continue
-        items.append(_prediction_item(cache, event, market, decided_at, probability, entry[0], dense, tokens[0]))
+        items.append(
+            _prediction_item(cache, category, event, market, decided_at, probability, entry[0], dense, tokens[0])
+        )
         if limit is not None and len(items) >= limit:
             break
-    return items, [f"{key}: {value}" for key, value in sorted(dropped.items())] + [f"pages: {pages}"]
+    return items, _prediction_notes(items, dropped, pages, categories)
+
+
+def _prediction_notes(
+    items: Sequence[ReplayItem],
+    dropped: dict[str, int],
+    pages: int,
+    categories: Sequence[str],
+) -> list[str]:
+    """Name every drop and every category drawn on, so a short set is not read as the whole source."""
+
+    counted: dict[str, int] = {}
+    for item in items:
+        name = str(item.case.snapshot.facts.get("category") or "untagged")
+        counted[name] = counted.get(name, 0) + 1
+    drawn = ", ".join(f"{name}: {count}" for name, count in sorted(counted.items()))
+    return [
+        *_dropped(dropped),
+        f"pages: {pages}",
+        f"categories queried: {', '.join(categories)}",
+        f"cases by event category: {drawn or 'none'}",
+    ]
 
 
 def _prediction_item(
     cache: Cache,
+    category: str,
     event: dict[str, Any],
     market: dict[str, Any],
     decided_at: datetime,
@@ -267,21 +302,23 @@ def _prediction_item(
         known_at=resolve_at,
         attempts=1,
         resolution=market["result"],
-        source=event_url or JUPITER_EVENTS.format(start=0, end=50),
+        source=event_url or JUPITER_EVENTS.format(category=category, start=0, end=50),
         synthetic=False,
     )
     sources = (
         Source(
             kind="polymarket_price_history",
-            url=POLYMARKET_HISTORY.format(token=token),
-            fetched_at=cache.get(POLYMARKET_HISTORY.format(token=token), f"hist/{token}.json").fetched_at,
+            url=_history_url(token, decided_at),
+            fetched_at=cache.get(_history_url(token, decided_at), _history_path(token, decided_at)).fetched_at,
             observed_at=entry_at,
             used_for="decision",
         ),
         Source(
             kind="jupiter_predict_events",
-            url=JUPITER_EVENTS.format(start=0, end=50),
-            fetched_at=cache.get(JUPITER_EVENTS.format(start=0, end=50), "events/p0.json").fetched_at,
+            url=JUPITER_EVENTS.format(category=category, start=0, end=50),
+            fetched_at=cache.get(
+                JUPITER_EVENTS.format(category=category, start=0, end=50), f"events/{category}-p0.json"
+            ).fetched_at,
             observed_at=resolve_at,
             used_for="outcome",
         ),
@@ -466,31 +503,48 @@ def _spot_item(
     return ReplayItem(case=case, execution=execution, readings=tuple(readings), sources=sources)
 
 
-def _events(cache: Cache) -> tuple[list[dict[str, Any]], int]:
-    """Every resolved crypto page, paged to exhaustion, from the cache the first build filled."""
+def _events(
+    cache: Cache, categories: Sequence[str] = PREDICTION_CATEGORIES
+) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+    """Every resolved page of each category, paged to exhaustion, each event tagged with its query."""
 
-    events: list[dict[str, Any]] = []
+    events: list[tuple[str, dict[str, Any]]] = []
     pages = 0
-    for page in range(64):
-        start = page * 50
-        url = JUPITER_EVENTS.format(start=start, end=start + 50)
-        try:
-            body = cache.get(url, f"events/p{page}.json").body
-        except BuildError:
-            break
-        pages += 1
-        rows = [row for row in body.get("data") or () if isinstance(row, dict)]
-        events.extend(rows)
-        if not rows or not (body.get("pagination") or {}).get("hasNext"):
-            break
+    for category in categories:
+        found, read = _category_events(cache, category)
+        events.extend(found)
+        pages += read
     if not events:
         raise BuildError("no Jupiter Predict events in the cache")
     return events, pages
 
 
-def _resolved_markets(events: Sequence[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for event in events:
+def _category_events(cache: Cache, category: str) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    read = 0
+    for page in range(MAX_PAGES):
+        start = page * 50
+        url = JUPITER_EVENTS.format(category=category, start=start, end=start + 50)
+        try:
+            body = cache.get(url, f"events/{category}-p{page}.json").body
+        except BuildError:
+            break
+        read += 1
+        rows = [row for row in body.get("data") or () if isinstance(row, dict)]
+        events.extend((category, row) for row in rows)
+        if not rows or not (body.get("pagination") or {}).get("hasNext"):
+            break
+    return events, read
+
+
+def _resolved_markets(
+    events: Sequence[tuple[str, dict[str, Any]]],
+    *,
+    window_lo: datetime = WINDOW_LO,
+    window_hi: datetime = WINDOW_HI,
+) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    rows: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for category, event in events:
         for market in event.get("markets") or ():
             if not isinstance(market, dict):
                 continue
@@ -499,14 +553,33 @@ def _resolved_markets(events: Sequence[dict[str, Any]]) -> list[tuple[dict[str, 
             raw = market.get("resolveAt")
             if not raw:
                 continue
-            if not (WINDOW_LO <= _epoch(raw) <= WINDOW_HI):
+            if not (window_lo <= _epoch(raw) <= window_hi):
                 continue
-            rows.append((event, market))
-    return sorted(rows, key=lambda row: (_epoch(row[1]["resolveAt"]), row[1].get("marketId") or ""))
+            rows.append((category, event, market))
+    return sorted(rows, key=lambda row: (_epoch(row[2]["resolveAt"]), row[2].get("marketId") or ""))
 
 
-def _history(cache: Cache, token: str) -> Any:
-    return cache.get(POLYMARKET_HISTORY.format(token=token), f"hist/{token}.json").body
+def _history_window(decided_at: datetime) -> tuple[int, int]:
+    """The series window ends at the decision instant: interval=max answers a trailing 30 days, not the market's life."""
+
+    return (
+        int((decided_at - timedelta(days=HISTORY_DAYS)).timestamp()),
+        int(decided_at.timestamp()),
+    )
+
+
+def _history_url(token: str, decided_at: datetime) -> str:
+    start, end = _history_window(decided_at)
+    return POLYMARKET_HISTORY.format(token=token, start=start, end=end)
+
+
+def _history_path(token: str, decided_at: datetime) -> str:
+    start, end = _history_window(decided_at)
+    return f"hist/{token}-{start}-{end}.json"
+
+
+def _history(cache: Cache, token: str, decided_at: datetime) -> Any:
+    return cache.get(_history_url(token, decided_at), _history_path(token, decided_at)).body
 
 
 def _points(body: Any) -> tuple[tuple[datetime, float], ...]:
@@ -646,12 +719,16 @@ def _dropped(dropped: dict[str, int]) -> list[str]:
 
 
 def build(cache: str | Path, *, panel: int = DEFAULT_PANEL, prediction_limit: int | None = None,
-          spot_limit: int | None = None) -> tuple[ReplaySet, list[str]]:
+          spot_limit: int | None = None, prediction_categories: Sequence[str] = PREDICTION_CATEGORIES,
+          prediction_window: tuple[datetime, datetime] = (WINDOW_LO, WINDOW_HI),
+          predictions_only: bool = False) -> tuple[ReplaySet, list[str]]:
     """Assemble the set, recall every case at its own cutoff through a temp store, and return it."""
 
     cached = Cache(cache)
-    predictions, prediction_notes = prediction_items(cached, limit=prediction_limit)
-    spots, spot_notes = spot_items(cached, panel=panel, limit=spot_limit)
+    predictions, prediction_notes = prediction_items(
+        cached, categories=prediction_categories, window=prediction_window, limit=prediction_limit
+    )
+    spots, spot_notes = ([], []) if predictions_only else spot_items(cached, panel=panel, limit=spot_limit)
     items = tuple(predictions + spots)
     if not items:
         raise BuildError("public history produced no case")
@@ -683,7 +760,8 @@ def build(cache: str | Path, *, panel: int = DEFAULT_PANEL, prediction_limit: in
         f"spot {len(spots)} cases on the {GRID_WEEKS}-week Monday grid, {len({i.case.instrument.mint for i in spots})} "
         "memecoins chosen by market cap at build time: the panel is a survivor frame, so tokens that died before it "
         "was drawn are absent",
-        f"prediction {len(predictions)} cases, each decided 24h before a resolved Jupiter Predict crypto market closed",
+        f"prediction {len(predictions)} cases, each decided 24h before a resolved Jupiter Predict market in "
+        f"{', '.join(prediction_categories)} closed",
         "execution is paper: every case records status not_sent, a quote price, and no fill",
         "no on-chain facts: mint and freeze authority and pool liquidity are not in this set, because no Solana RPC "
         "was reachable, so the checklist's hard declines never fire on a replay case",
@@ -701,8 +779,20 @@ def build(cache: str | Path, *, panel: int = DEFAULT_PANEL, prediction_limit: in
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    categories = tuple(name.strip() for name in args.categories.split(",") if name.strip())
+    if not categories:
+        raise BuildError("no prediction category was named")
     dataset, notes = build(
-        args.cache, panel=args.panel, prediction_limit=args.predictions, spot_limit=args.spot
+        args.cache,
+        panel=args.panel,
+        prediction_limit=args.predictions,
+        spot_limit=args.spot,
+        prediction_categories=categories,
+        prediction_window=(
+            datetime.combine(args.since, clock_time(), tzinfo=timezone.utc),
+            datetime.combine(args.until, clock_time(23, 59, 59), tzinfo=timezone.utc),
+        ),
+        predictions_only=args.predictions_only,
     )
     path = dataset.write(args.out)
     counts: dict[str, int] = {}
@@ -727,6 +817,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--panel", type=int, default=DEFAULT_PANEL, help="memecoins to draw cases from")
     parser.add_argument("--predictions", type=int, default=None, help="stop after this many prediction cases")
     parser.add_argument("--spot", type=int, default=None, help="stop after this many spot cases")
+    parser.add_argument(
+        "--categories",
+        default=",".join(PREDICTION_CATEGORIES),
+        help="comma-separated Jupiter Predict categories to draw prediction cases from",
+    )
+    parser.add_argument("--since", type=date.fromisoformat, default=WINDOW_LO.date(), help="first resolve date")
+    parser.add_argument("--until", type=date.fromisoformat, default=WINDOW_HI.date(), help="last resolve date")
+    parser.add_argument(
+        "--predictions-only",
+        action="store_true",
+        help="write a set of prediction cases alone, without the spot grid",
+    )
     return parser
 
 

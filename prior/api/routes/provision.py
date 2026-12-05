@@ -17,8 +17,11 @@ from prior.core.time import format_utc
 from prior.sdk.models import new_id
 
 from prior.api.routes.common import Context
+from prior.demo.sandbox import SANDBOX_TTL_SECONDS, open_sandbox
+from prior.demo.seed import DEMO_AGENT
 
 MAX_AGENTS_PER_ACCOUNT = 5
+GUEST_BASE_AGENT = DEMO_AGENT
 SESSION_SCOPES = ("read", "recall", "record", "admin")
 SESSION_NAME = "console session"
 MIN_SESSION_TTL = 1
@@ -149,7 +152,29 @@ def revoke_session_key(ctx: Context, key_id: str) -> JSONResponse:
     return JSONResponse({"id": revoked.id, "revoked_at": format_utc(revoked.revoked_at)})
 
 
+def create_guest_sandbox(ctx: Context) -> JSONResponse:
+    """Clone the demo agent for one guest and mint the key they see the console through."""
+    base_agent_id = _text(ctx.body, "agent_id", required=False) or GUEST_BASE_AGENT
+    sandbox = open_sandbox(
+        ctx.store,
+        base_agent_id=base_agent_id,
+        now=datetime.now(timezone.utc),
+        ttl_seconds=SANDBOX_TTL_SECONDS,
+        created_by=KeyCreator(key_id=ctx.key.id, name=ctx.key.name),
+    )
+    return JSONResponse(
+        {
+            "token": sandbox.token,
+            "key_id": sandbox.key_id,
+            "expires_at": format_utc(sandbox.expires_at),
+            "agent_id": sandbox.agent_id,
+        },
+        status_code=201,
+    )
+
+
 ROUTES = [
+    ("/provision/guest-sandbox", "POST", "provision", create_guest_sandbox),
     ("/provision/accounts", "POST", "provision", create_account),
     ("/provision/accounts/{account_id}/agents", "GET", "provision", list_agents),
     ("/provision/accounts/{account_id}/agents", "POST", "provision", create_agent),

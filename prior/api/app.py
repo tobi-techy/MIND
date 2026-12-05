@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from prior.api.ratelimit import Clock, KeyRateLimiter
 from prior.api.routes.common import error, include_routes
 from prior.core.errors import PriorError
 from prior.mcp.http import mount
@@ -18,9 +19,10 @@ from prior.store.sqlite import Store
 DEFAULT_CONSOLE_ORIGIN = "http://localhost:3000"
 
 
-def create_app(store: Store) -> FastAPI:
+def create_app(store: Store, *, clock: Clock | None = None) -> FastAPI:
     app = FastAPI(title="Prior", version="0.1.0")
     app.state.store = store
+    app.state.limiter = KeyRateLimiter(clock)
     bootstrap_admin_key(store)
     bootstrap_service_key(store)
 
@@ -34,6 +36,7 @@ def create_app(store: Store) -> FastAPI:
                 "conflict": 409,
                 "forbidden_scope": 403,
                 "unauthorized": 401,
+                "rate_limited": 429,
             }.get(exc.type, 400)
             return error(status, exc.type, str(exc), exc.field)
 

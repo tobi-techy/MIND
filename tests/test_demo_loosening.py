@@ -1,5 +1,6 @@
 """The loosening demo: its arithmetic, its reading of the gate, and its refusal to print a hole."""
 
+import json
 from types import SimpleNamespace
 from datetime import timedelta
 import unittest
@@ -8,6 +9,7 @@ from prior.core.models import Attribution
 from tests.prior_factory import case, outcome, rule, utc
 
 from scripts.demo import loosening
+from prior.services.gate_stats import BLANKET_FRACTION
 from scripts.demo.loosening import (
     Attempt,
     Delta,
@@ -15,15 +17,20 @@ from scripts.demo.loosening import (
     Loosening,
     Memory,
     Missing,
+    Refusal,
     Stats,
+    _blanket,
+    _blanket_refusal,
     _day_end,
     _instant,
     _leaf_value,
     _need,
     _read,
+    _words,
     cutoffs,
     delta,
     render,
+    render_refusal,
 )
 
 
@@ -255,6 +262,87 @@ class AttemptTest(unittest.TestCase):
         self.assertIn("R-history_points_7d-ge-131 rejected: blanket:412/414", made.missing[0])
 
 
+class BlanketTest(unittest.TestCase):
+    def test_the_guards_ratio_reads_as_its_two_counts(self):
+        self.assertEqual(_blanket("blanket:412/414"), (412, 414))
+        self.assertIsNone(_blanket("interval"))
+        self.assertIsNone(_blanket("blanket:412"))
+
+    def test_the_screen_the_guard_alone_turns_down_is_the_refusal(self):
+        def screen(handle, *rejected):
+            return SimpleNamespace(
+                handle=handle,
+                condition={"all": [{"fact": "history_points_7d", "op": ">=", "value": 131.0}]},
+                rejected=rejected,
+            )
+
+        found = _blanket_refusal(
+            (
+                screen("R-a", "blanket:90/112", "interval"),
+                screen("R-b", "blanket:412/414"),
+                screen("R-c", "blanket:413/414"),
+                screen("R-d", "interval"),
+            )
+        )
+        assert found is not None
+        self.assertEqual((found[0].handle, found[1], found[2]), ("R-b", 412, 414))
+
+    def test_with_no_screen_the_guard_alone_turns_down_the_nearest_one_answers(self):
+        def screen(handle, rejected):
+            return SimpleNamespace(
+                handle=handle,
+                condition={"all": [{"fact": "history_points_7d", "op": ">=", "value": 131.0}]},
+                rejected=rejected,
+            )
+
+        found = _blanket_refusal(
+            (
+                screen("R-a", ("interval",)),
+                screen("R-b", ("blanket:450/453", "interval")),
+                screen("R-c", ("blanket:412/414", "interval")),
+            )
+        )
+        assert found is not None
+        self.assertEqual(found[0].handle, "R-b")
+
+    def test_no_blanket_rejection_is_no_refusal(self):
+        screens = (SimpleNamespace(handle="R-a", condition={"all": []}, rejected=("interval",)),)
+        self.assertIsNone(_blanket_refusal(screens))
+
+    def test_a_screen_without_a_condition_is_not_read(self):
+        screens = (SimpleNamespace(handle="R-a", rejected=("blanket:412/414",)),)
+        self.assertIsNone(_blanket_refusal(screens))
+
+    def test_the_refused_counterfactual_is_recorded_or_the_attempt_says_what_it_lacks(self):
+        class Gate:
+            def __call__(self, store, *, now, agent_id):
+                found = SimpleNamespace(
+                    handle="R-history_points_7d-ge-131",
+                    condition={"all": [{"fact": "history_points_7d", "op": ">=", "value": 131.0}]},
+                    rejected=("blanket:412/414",),
+                )
+                return SimpleNamespace(proposed=(), screened=(found,))
+
+        made = loosening.attempt((), adopt_at=utc(2026, 11, 23), agent_id="ag_x", gate=Gate())
+        self.assertIsNone(made.refusal)
+        self.assertFalse(made.held)
+        self.assertIn("no settled case after the cutoff", made.missing[-1])
+
+
+class WordsTest(unittest.TestCase):
+    def test_one_clause_reads_in_words(self):
+        condition = {"all": [{"fact": "history_points_7d", "op": ">=", "value": 131.0}]}
+        self.assertEqual(_words(condition), "history points 7d at least 131.0")
+
+    def test_another_shape_stays_json(self):
+        condition = {"any": [{"fact": "history_points_7d", "op": ">=", "value": 131.0}]}
+        self.assertEqual(json.loads(_words(condition)), condition)
+
+    def test_an_unknown_operator_stays_json(self):
+        condition = {"all": [{"fact": "f", "op": "in", "value": 1.0}]}
+        self.assertEqual(json.loads(_words(condition)), condition)
+
+
 class PinTest(unittest.TestCase):
     def test_a_bare_date_is_utc_midnight(self):
         self.assertEqual(_instant("2026-11-23"), utc(2026, 11, 23))
@@ -339,6 +427,82 @@ class RenderTest(unittest.TestCase):
     def test_a_run_without_a_loosening_is_refused(self):
         with self.assertRaises(Missing):
             render(self.findings(None))
+
+
+class RefusalRenderTest(unittest.TestCase):
+    def refusal(self, *, fired: int = 412, considered: int = 414, rejected=("blanket:412/414",)) -> Refusal:
+        cases = (
+            blamed("won", utc(2026, 11, 23), taken=9.0),
+            blamed("lost", utc(2026, 11, 30), taken=-1.5),
+        )
+        return Refusal(
+            handle="R-history_points_7d-ge-131",
+            condition={"all": [{"fact": "history_points_7d", "op": ">=", "value": 131.0}]},
+            rejected=rejected,
+            fired=fired,
+            considered=considered,
+            ceiling=BLANKET_FRACTION,
+            refused=cases,
+            stats=Stats.of([9.0, -1.5]),
+        )
+
+    def findings(self, refusal: Refusal | None) -> Findings:
+        return Findings(
+            set_name="Prior replay set, fixture",
+            built_at=utc(2026, 12, 1),
+            cases=2,
+            agent_id="ag_x",
+            instant=utc(2026, 12, 5),
+            commit="abc1234",
+            branch="capy/fixture",
+            tried=(Attempt(utc(2026, 11, 23), (), None, ("nothing to show",), refusal=refusal),),
+        )
+
+    def test_the_screen_names_the_candidate_and_its_condition_in_words(self):
+        text = render_refusal(self.findings(self.refusal()))
+        self.assertIn("The gate is deciding about: R-history_points_7d-ge-131", text)
+        self.assertIn("in words\thistory points 7d at least 131.0", text)
+        self.assertIn("deciding at\t2026-11-23T00:00:00Z\tcutoffs tried\t1", text)
+
+    def test_the_share_is_printed_beside_the_ceiling(self):
+        text = render_refusal(self.findings(self.refusal()))
+        self.assertIn("fires\t412 of 414 considered cases\t99.5%\tceiling\t80%", text)
+
+    def test_the_counterfactual_is_printed_from_the_cases(self):
+        text = render_refusal(self.findings(self.refusal()))
+        self.assertIn("refused\t2\twinners\t1\tmean taking it %\t3.7500\tmedian\t3.7500\tup\t1\tdown\t1", text)
+
+    def test_the_verdict_quotes_the_guard_and_says_nothing_is_refused(self):
+        text = render_refusal(self.findings(self.refusal()))
+        self.assertIn(
+            "Verdict: the gate rejects it, blanket:412/414, so no rule is adopted at 2026-11-23T00:00:00Z"
+            " and nothing is refused.",
+            text,
+        )
+        self.assertIn("attribution\tData by Coingecko API", text)
+
+    def test_the_nearest_cutoff_to_the_ceiling_is_the_one_printed(self):
+        near = self.refusal(fired=413, considered=414, rejected=("blanket:413/414",))
+        far = self.refusal(fired=450, considered=453, rejected=("blanket:450/453", "interval"))
+        shown = Findings(
+            set_name="Prior replay set, fixture",
+            built_at=utc(2026, 12, 1),
+            cases=2,
+            agent_id="ag_x",
+            instant=utc(2026, 12, 5),
+            commit="abc1234",
+            branch="capy/fixture",
+            tried=(
+                Attempt(utc(2026, 11, 16), (), None, ("nothing to show",), refusal=far),
+                Attempt(utc(2026, 11, 23), (), None, ("nothing to show",), refusal=near),
+            ),
+        )
+        self.assertEqual(shown.refusal.fired, 413)
+        self.assertIn("blanket:413/414", render_refusal(shown))
+
+    def test_a_run_without_a_refusal_is_refused(self):
+        with self.assertRaises(Missing):
+            render_refusal(self.findings(None))
 
 
 if __name__ == "__main__":

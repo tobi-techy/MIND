@@ -277,3 +277,26 @@ are read from the rules the gate wrote and the settlements the walk produced, an
 priced at, never the entry's own excess. A cutoff that cannot supply a field is
 listed with the field it lacked, and when no cutoff can the command exits 1 with
 the reason instead of printing a hole.
+
+### When the guard refuses the rule
+
+On the current gate the blanket guard turns every rule this book proposes down
+before the loosening can exist, so the same command prints the refusal instead:
+a finished answer, exit 0, four blocks read from the run it just made.
+
+- the candidate the gate is deciding about, its condition in JSON and in plain
+  words, at the cutoff whose screen the guard alone turns down and whose share of
+  the book sits nearest the ceiling;
+- how often that condition fires — `blanket:412/414` read back as 412 of 414
+  considered cases, the percentage, and the ceiling the guard enforces, imported
+  from `prior.services.gate_stats.BLANKET_FRACTION` rather than restated;
+- what the rule would have refused had it been live: the settled cases after the
+  cutoff whose facts satisfy the condition, how many, how many returned
+  positive, and their mean, median and up/down split of `taking it %`;
+- the verdict, quoting the guard's own rejection string and stating that no rule
+  is adopted at that cutoff and nothing is refused.
+
+The sequence stays live underneath: if any cutoff on the grid supplies a
+loosening, the command prints the sequence exactly as above and never reaches the
+refusal screen. Exit 1 is kept for a run that can supply neither — a field that
+does not exist — never for the normal answer that no loosening exists.

@@ -6,11 +6,17 @@ rule with its threshold raised, citing the cases the parent refused; the loosene
 trades the parent refused, and their realized returns are the paired delta against a parent arm that
 skipped them.
 
+When no cutoff supplies that sequence the gate refused the rule instead, so the run prints the
+refusal: the candidate the guard alone turns down, nearest its ceiling, its condition in plain words,
+the share of considered cases it fires on beside the ceiling the guard enforces, the settled cases
+after the cutoff whose facts satisfy it and what they returned, and the guard's own verdict. That is
+a finished answer on the current gate and the command exits zero for it.
+
 Every figure printed is read from the run it just made: the rule handles, thresholds, evidence ids,
 admitted case ids and their returns come from the gate's records and from the replay's settlements.
-Nothing is typed in. A cutoff that cannot supply a field the sequence prints is listed with the
-missing field, and when no cutoff can the command exits non-zero and says so, so a change in the
-gate shows up as a missing field rather than as a stale number.
+Nothing is typed in. A field the run cannot supply is named as missing, and only then does the
+command exit non-zero, so a change in the gate shows up as a missing field rather than as a stale
+number.
 """
 
 from __future__ import annotations
@@ -33,7 +39,7 @@ from prior.core.time import as_utc, format_utc, parse_utc, visible_at
 from prior.recall import recall
 from prior.services.checkback import refusal_for
 from prior.services.consolidate import ConsolidationResult, consolidate
-from prior.services.gate_stats import SKIPPED, stats as fired_stats
+from prior.services.gate_stats import BLANKET_FRACTION, SKIPPED, stats as fired_stats
 from prior.services.policy import SKIP, decide
 from prior.services.settle import settle_from_readings
 from prior.services.similar import nearest
@@ -176,6 +182,37 @@ class Loosening:
 
 
 @dataclass(frozen=True, slots=True)
+class Refusal:
+    """The candidate the blanket guard refused, and what its condition would have refused had it been live."""
+
+    handle: str
+    condition: dict[str, Any]
+    rejected: tuple[str, ...]
+    fired: int
+    considered: int
+    ceiling: float
+    refused: tuple[Case, ...]
+    stats: Stats
+
+    @property
+    def share(self) -> float:
+        return self.fired / self.considered if self.considered else 0.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "handle": self.handle,
+            "condition": self.condition,
+            "rejected": list(self.rejected),
+            "fired": self.fired,
+            "considered": self.considered,
+            "share": self.share,
+            "ceiling": self.ceiling,
+            "refused": _cases(self.refused),
+            "stats": self.stats.as_dict(),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Attempt:
     """One cutoff taken through train, forward and gate, and what it could or could not supply."""
 
@@ -183,6 +220,7 @@ class Attempt:
     adopted: tuple[RuleVersion, ...]
     loosening: Loosening | None
     missing: tuple[str, ...]
+    refusal: Refusal | None = None
 
     @property
     def held(self) -> bool:
@@ -193,6 +231,7 @@ class Attempt:
             "adopt_at": format_utc(self.adopt_at),
             "adopted": [_rule(rule) for rule in self.adopted],
             "loosening": None if self.loosening is None else self.loosening.as_dict(),
+            "refusal": None if self.refusal is None else self.refusal.as_dict(),
             "missing": list(self.missing),
         }
 
@@ -222,8 +261,31 @@ class Findings:
             raise Missing(self.chosen.missing)
         return found
 
+    @property
+    def refused_by_guard(self) -> Attempt:
+        """The cutoff whose refused candidate sits closest to the guard's ceiling; the one the screen shows."""
+
+        made = [attempt for attempt in self.tried if attempt.refusal is not None]
+        if not made:
+            raise Missing(tuple(reason for attempt in self.tried for reason in attempt.missing) or ("no cutoff tried",))
+        return min(
+            made,
+            key=lambda attempt: (
+                len(attempt.refusal.rejected) > 1 if attempt.refusal else True,
+                attempt.refusal.share if attempt.refusal else 1.0,
+            ),
+        )
+
+    @property
+    def refusal(self) -> Refusal:
+        found = self.refused_by_guard.refusal
+        if found is None:
+            raise Missing(self.refused_by_guard.missing)
+        return found
+
     def as_dict(self) -> dict[str, Any]:
-        return {
+        shown = next((attempt for attempt in self.tried if attempt.held), None) or self.refused_by_guard
+        body: dict[str, Any] = {
             "set": self.set_name,
             "built_at": format_utc(self.built_at),
             "cases": self.cases,
@@ -232,9 +294,12 @@ class Findings:
             "commit": self.commit,
             "branch": self.branch,
             "tried": [attempt.as_dict() for attempt in self.tried],
-            "chosen": format_utc(self.chosen.adopt_at),
+            "chosen": format_utc(shown.adopt_at),
             "attribution": ATTRIBUTION,
         }
+        if shown.refusal is not None:
+            body["refusal"] = shown.refusal.as_dict()
+        return body
 
 
 def cutoffs(items: Sequence[ReplayItem]) -> tuple[datetime, ...]:
@@ -326,7 +391,30 @@ def attempt(
         if not version.handle.endswith(LOOSE_SUFFIX)
     )
     if not adopted:
-        return Attempt(at, (), None, (_no_rule(trained),))
+        refused = _blanket_refusal(trained.screened)
+        if refused is None:
+            return Attempt(at, (), None, (_no_rule(trained),))
+        screen, fired, considered = refused
+        decide_set(items, memory, since=at, until=None if window is None else as_utc(window))
+        end = max(memory.settled_by() or at, at) + timedelta(days=1)
+        settled = tuple(
+            case
+            for case in memory.cases(end)
+            if as_utc(case.decided_at) >= at and matches(screen.condition, case.snapshot.facts, case.decided_at)
+        )
+        if not settled:
+            return Attempt(at, (), None, (_no_rule(trained), "no settled case after the cutoff satisfies the refused condition"))
+        found = Refusal(
+            handle=screen.handle,
+            condition=screen.condition,
+            rejected=tuple(screen.rejected),
+            fired=fired,
+            considered=considered,
+            ceiling=BLANKET_FRACTION,
+            refused=settled,
+            stats=Stats.of([_realized(case) for case in settled]),
+        )
+        return Attempt(at, (), None, (_no_rule(trained),), refusal=found)
     for version in adopted:
         memory.record_rule(version)
     decide_set(items, memory, since=at, until=None if window is None else as_utc(window))
@@ -345,6 +433,54 @@ def _no_rule(result: ConsolidationResult) -> str:
     head = "the gate accepted no rule at this cutoff, so no rule refused a trade and none can loosen"
     reasons = [f"{screen.handle} rejected: {', '.join(screen.rejected)}" for screen in result.screened if screen.rejected]
     return f"{head}; {len(result.screened)} candidates screened: " + "; ".join(reasons) if reasons else head
+
+
+def _blanket_refusal(screens: Sequence[Any]) -> tuple[Any, int, int] | None:
+    """The candidate the guard refused on its own, nearest its ceiling.
+
+    A screen the guard alone turns down is the one the refusal can be read from: every other reason
+    is another test's opinion of the candidate, and the share of the book is then the guard's alone.
+    Only when no screen is turned down by the guard alone does any blanket rejection answer.
+    """
+
+    best: tuple[bool, float, Any, int, int] | None = None
+    for screen in screens:
+        if not isinstance(getattr(screen, "condition", None), dict):
+            continue
+        reasons = tuple(getattr(screen, "rejected", ()))
+        for reason in reasons:
+            counts = _blanket(reason)
+            if counts is None:
+                continue
+            fired, considered = counts
+            share = fired / considered if considered else 0.0
+            if best is None or (len(reasons) == 1, -share) > (best[0], -best[1]):
+                best = (len(reasons) == 1, share, screen, fired, considered)
+    return None if best is None else (best[2], best[3], best[4])
+
+
+def _blanket(reason: str) -> tuple[int, int] | None:
+    """The guard's own ratio, `blanket:412/414`, as its two counts."""
+
+    if not reason.startswith("blanket:"):
+        return None
+    fired, _, considered = reason[len("blanket:") :].partition("/")
+    try:
+        return int(fired), int(considered)
+    except ValueError:
+        return None
+
+
+def _words(condition: dict[str, Any]) -> str:
+    """A condition in plain words: one fact, one comparison, one threshold."""
+
+    clauses = condition.get("all")
+    clause = clauses[0] if isinstance(clauses, list) and len(clauses) == 1 else None
+    operators = {">=": "at least", "<=": "at most", ">": "over", "<": "under", "==": "exactly"}
+    if not isinstance(clause, dict) or set(clause) != {"fact", "op", "value"} or clause["op"] not in operators:
+        return json.dumps(condition, sort_keys=True)
+    fact = str(clause["fact"]).replace("_", " ")
+    return f"{fact} {operators[clause['op']]} {clause['value']}"
 
 
 def _why_not(result: ConsolidationResult) -> str:
@@ -604,6 +740,42 @@ def render(findings: Findings, *, limit: int = 5) -> str:
     return "\n".join(lines)
 
 
+def render_refusal(findings: Findings) -> str:
+    attempt = findings.refused_by_guard
+    found = findings.refusal
+    reason = next(reason for reason in found.rejected if reason.startswith("blanket:"))
+    lines = [
+        f"read at\t{format_utc(findings.instant)}",
+        f"commit\t{findings.commit}\tbranch\t{findings.branch}",
+        f"set\t{findings.set_name}\tbuilt\t{format_utc(findings.built_at)}\tcases\t{findings.cases}",
+        f"agent\t{findings.agent_id}",
+        f"deciding at\t{format_utc(attempt.adopt_at)}\tcutoffs tried\t{len(findings.tried)}",
+        "",
+        f"The gate is deciding about: {found.handle}",
+        f"condition\t{json.dumps(found.condition, sort_keys=True)}",
+        f"in words\t{_words(found.condition)}",
+        (
+            f"fires\t{found.fired} of {found.considered} considered cases\t{found.share:.1%}"
+            f"\tceiling\t{found.ceiling:.0%}"
+        ),
+        "",
+        f"What it would have refused had it been live: settled cases from {format_utc(attempt.adopt_at)}"
+        " whose facts satisfy its condition",
+        "legend\ttaking it % is the check-back's counterfactual for a skip, the return the trade would have made",
+        (
+            f"refused\t{len(found.refused)}\twinners\t{found.stats.positive}\tmean taking it %"
+            f"\t{_number(found.stats.mean)}\tmedian\t{_number(found.stats.median)}"
+            f"\tup\t{found.stats.positive}\tdown\t{found.stats.negative}"
+        ),
+        "",
+        f"Verdict: the gate rejects it, {reason}, so no rule is adopted at {format_utc(attempt.adopt_at)}"
+        " and nothing is refused.",
+        "",
+        f"attribution\t{ATTRIBUTION}",
+    ]
+    return "\n".join(lines)
+
+
 def _window_line(cases: Sequence[Case]) -> str:
     days = sorted({format_utc(case.decided_at)[:10] for case in cases})
     shown = ", ".join(days[:3]) + (f", ... {len(days) - 3} more" if len(days) > 3 else "")
@@ -701,20 +873,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         branch=branch,
         tried=tried,
     )
-    if not any(attempt.held for attempt in tried):
-        for made in tried:
-            print(f"cutoff\t{format_utc(made.adopt_at)}\tmissing\t{'; '.join(made.missing)}")
-        print(
-            "no loosening sequence on this run: no cutoff supplied every field the sequence prints, "
-            "listed above. Nothing is substituted for a missing figure.",
-            file=sys.stderr,
-        )
-        return 1
-    if args.json:
-        print(json.dumps(findings.as_dict(), sort_keys=True, indent=2))
-    else:
-        print(render(findings, limit=args.limit))
-    return 0
+    if any(attempt.held for attempt in tried):
+        if args.json:
+            print(json.dumps(findings.as_dict(), sort_keys=True, indent=2))
+        else:
+            print(render(findings, limit=args.limit))
+        return 0
+    if any(attempt.refusal is not None for attempt in tried):
+        if args.json:
+            print(json.dumps(findings.as_dict(), sort_keys=True, indent=2))
+        else:
+            print(render_refusal(findings))
+        return 0
+    for made in tried:
+        print(f"cutoff\t{format_utc(made.adopt_at)}\tmissing\t{'; '.join(made.missing)}")
+    print(
+        "no loosening and no guard refusal on this run: no cutoff supplied every field either screen prints, "
+        "listed above. Nothing is substituted for a missing figure.",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _instant(text: str) -> datetime:

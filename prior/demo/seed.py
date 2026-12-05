@@ -51,7 +51,10 @@ DEMO_RULES: tuple[DemoRule, ...] = (
         status="proposed",
         condition={"all": [{"fact": "return_7d_pct", "op": "<=", "value": -20.0}]},
         effect=RuleEffect(type="size_multiplier", value=0.5),
-        text="Halve the size when a token is down more than 20% over seven days: the trend and the entry fight each other.",
+        text=(
+            "Halve the size when a token is down more than 20% over seven days: "
+            "the trend and the entry fight each other."
+        ),
     ),
 )
 

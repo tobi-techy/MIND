@@ -264,7 +264,8 @@ class GuestSandboxTests(unittest.TestCase):
         self.assertEqual(statuses(second)["R-return_7d_pct-le--20"], "proposed")
         demo = self.client.get("/v1/rules", headers=self.owner)
         self.assertEqual(demo.status_code, 200, demo.text)
-        self.assertEqual({item["handle"]: item["status"] for item in demo.json()["items"]}["R-return_7d_pct-le--20"], "proposed")
+        demo_statuses = {item["handle"]: item["status"] for item in demo.json()["items"]}
+        self.assertEqual(demo_statuses["R-return_7d_pct-le--20"], "proposed")
 
         promoted = self.client.post(f"/v1/rules/{approved.json()['id']}/approve", headers=self._guest(second))
         self.assertEqual(promoted.status_code, 404, promoted.text)

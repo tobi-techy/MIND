@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi.responses import JSONResponse
@@ -19,11 +19,15 @@ def _key_row(item: ApiKey) -> dict[str, Any]:
     row["created_by"] = None if item.created_by is None else item.created_by.model_dump(
         mode="json", exclude_none=True
     )
+    row["kind"] = item.key_kind
     return row
 
 
 HIDDEN_KINDS = frozenset({"session", "service", "guest"})
 KNOWN_SCOPES = frozenset({"record", "recall", "read", "admin"})
+DEFAULT_SCOPES = ("read", "recall", "record")
+KEY_LIMIT = 20
+KEY_WINDOW = timedelta(hours=1)
 
 
 def list_keys(ctx: Context) -> JSONResponse:
@@ -37,9 +41,25 @@ def list_keys(ctx: Context) -> JSONResponse:
     return page(rows, limit(ctx.query), ctx.query.get("cursor"))
 
 
+def _created_within_window(ctx: Context, now: datetime) -> int:
+    """Keys minted by this agent in the last hour. Mounted at /keys and /v1/keys, so match the tail."""
+    since = now - KEY_WINDOW
+    return sum(
+        1
+        for call in ctx.store.api_calls(now, agent_id=ctx.agent_id)
+        if call.method == "POST"
+        and call.path.endswith("/keys")
+        and call.status < 400
+        and call.known_at > since
+    )
+
+
 def create_key(ctx: Context) -> JSONResponse:
     body = ctx.body
-    scopes = body.get("scopes") or ["read"]
+    now = datetime.now(timezone.utc)
+    if _created_within_window(ctx, now) >= KEY_LIMIT:
+        raise PriorError("rate_limited", f"at most {KEY_LIMIT} keys per agent per hour")
+    scopes = body.get("scopes") or list(DEFAULT_SCOPES)
     if isinstance(scopes, str):
         scopes = [scopes]
     for scope in scopes:
@@ -55,7 +75,7 @@ def create_key(ctx: Context) -> JSONResponse:
         scopes=tuple(scopes),
         agent_id=ctx.agent_id,
         synthetic=bool(body.get("synthetic", True)),
-        now=datetime.now(timezone.utc),
+        now=now,
         created_by=KeyCreator(key_id=ctx.key.id, name=ctx.key.name),
     )
     payload = _key_row(created)

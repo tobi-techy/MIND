@@ -6,6 +6,7 @@ never read that agent's trading data.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -21,6 +22,7 @@ from prior.demo.sandbox import SANDBOX_TTL_SECONDS, open_sandbox
 from prior.demo.seed import DEMO_AGENT
 
 MAX_AGENTS_PER_ACCOUNT = 5
+GUEST_BASE_ENV = "PRIOR_DEMO_AGENT_ID"
 GUEST_BASE_AGENT = DEMO_AGENT
 SESSION_SCOPES = ("read", "recall", "record", "admin")
 SESSION_NAME = "console session"
@@ -154,7 +156,8 @@ def revoke_session_key(ctx: Context, key_id: str) -> JSONResponse:
 
 def create_guest_sandbox(ctx: Context) -> JSONResponse:
     """Clone the demo agent for one guest and mint the key they see the console through."""
-    base_agent_id = _text(ctx.body, "agent_id", required=False) or GUEST_BASE_AGENT
+    named = _text(ctx.body, "agent_id", required=False)
+    base_agent_id = named or os.environ.get(GUEST_BASE_ENV, "").strip() or GUEST_BASE_AGENT
     sandbox = open_sandbox(
         ctx.store,
         base_agent_id=base_agent_id,

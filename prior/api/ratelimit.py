@@ -40,15 +40,14 @@ class KeyRateLimiter:
                     "rate_limited",
                     f"at most {REQUESTS_PER_MINUTE} requests a minute per guest key",
                 )
-            recalled = recent
             if recall:
-                recalled = self._prune((key.id, "recall"), now)
-                if len(recalled) >= RECALLS_PER_MINUTE:
+                recalls = self._prune((key.id, "recall"), now)
+                if len(recalls) >= RECALLS_PER_MINUTE:
                     raise PriorError(
                         "rate_limited",
                         f"at most {RECALLS_PER_MINUTE} recalls a minute per guest key",
                     )
-                recalled.append(now)
+                recalls.append(now)
             recent.append(now)
 
     def _prune(self, bucket: tuple[str, str], now: float) -> list[float]:

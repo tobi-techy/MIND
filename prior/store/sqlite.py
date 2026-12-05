@@ -1280,12 +1280,31 @@ class Store:
         return tuple(found)
 
     def save_eval(self, report: EvalSummary) -> EvalSummary:
+        empty = {name for name in ("series", "cases") if getattr(report, name) is None}
         self._conn.execute(
             "INSERT INTO eval_reports (id, known_at, payload) VALUES (?, ?, ?)",
-            (report.id, report.known_at.isoformat(), report.model_dump_json()),
+            (report.id, report.known_at.isoformat(), report.model_dump_json(exclude=empty or None)),
         )
         self._commit()
         return report
+
+    def evals(self, as_of: datetime, agent_id: str | None = None) -> tuple[EvalSummary, ...]:
+        cutoff = as_utc(as_of)
+        rows = self._conn.execute("SELECT payload, known_at FROM eval_reports").fetchall()
+        visible = [
+            EvalSummary.model_validate_json(row["payload"])
+            for row in rows
+            if as_utc(datetime.fromisoformat(row["known_at"])) <= cutoff
+        ]
+        if agent_id is not None:
+            visible = [item for item in visible if item.dataset in {None, agent_id}]
+        return tuple(sorted(visible, key=lambda item: (item.known_at, item.id), reverse=True))
+
+    def eval_report(self, eval_id: str) -> EvalSummary | None:
+        row = self._conn.execute("SELECT payload FROM eval_reports WHERE id = ?", (eval_id,)).fetchone()
+        if row is None:
+            return None
+        return EvalSummary.model_validate_json(row["payload"])
 
     def latest_eval(self, as_of: datetime, agent_id: str | None = None) -> EvalSummary | None:
         cutoff = as_utc(as_of)

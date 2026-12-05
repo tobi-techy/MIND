@@ -351,11 +351,21 @@ class ArmSummary(PriorModel):
     metrics: dict[str, float | int | None] = Field(default_factory=dict)
 
 
+class EvalDaySeries(PriorModel):
+    """One arm's running excess at the close of one decision day."""
+
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    arm: str = Field(min_length=1)
+    cumulative_excess_pct: float
+
+
 class EvalSummary(PriorModel):
     id: str = Field(min_length=1)
     dataset: str | None = None
     mode: str | None = None
     arms: tuple[ArmSummary, ...] = ()
+    cases: int | None = None
+    series: tuple[EvalDaySeries, ...] | None = None
     holdout: dict[str, dict[str, float | int | None]] = Field(default_factory=dict)
     deltas: dict[str, dict[str, float | None]] = Field(default_factory=dict)
     disagreements: tuple[str, ...] = ()
